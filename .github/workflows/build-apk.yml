@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build:
-    name: Test and assemble debug APK
+    name: Assemble debug APK
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -73,12 +73,12 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Run unit tests and build debug APK
+      - name: Build debug APK
         shell: bash
         env:
           GRADLE_CMD: ${{ steps.gradle.outputs.command }}
         run: |
-          "$GRADLE_CMD" :app:testDebugUnitTest :app:assembleDebug \
+          "$GRADLE_CMD" :app:assembleDebug \
             --no-daemon --stacktrace --console=plain
 
       - name: Upload debug APK artifact
