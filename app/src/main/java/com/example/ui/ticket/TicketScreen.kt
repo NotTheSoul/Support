@@ -1,0 +1,1003 @@
+package com.example.ui.ticket
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.core.model.AttachmentInfo
+import com.example.core.model.AuthorKind
+import com.example.core.model.ComposerAudience
+import com.example.core.model.DiagnosticRequestKind
+import com.example.core.model.MacroInfo
+import com.example.core.model.MessageId
+import com.example.core.model.ResolutionOutcome
+import com.example.core.model.SendAndResolvePending
+import com.example.core.model.StaffRef
+import com.example.core.model.StagedDraft
+import com.example.core.model.SupportCapabilities
+import com.example.core.model.TicketDetail
+import com.example.core.model.TicketId
+import com.example.core.model.TicketMessage
+import com.example.core.model.TicketStatus
+import com.example.core.network.ApiErrorKind
+import com.example.core.network.ApiResult
+import com.example.data.support.InvalidationSignal
+import com.example.data.support.SupportRepository
+import com.example.data.support.TicketUpdatePatch
+import com.example.ui.components.EmptyOrErrorPane
+import com.example.ui.components.ErrorInlineCard
+import com.example.ui.components.InfoBanner
+import com.example.ui.components.PrimaryPillButton
+import com.example.ui.components.SafeDiscordText
+import com.example.ui.components.SkeletonTicketList
+import com.example.ui.components.StatusBadge
+import com.example.ui.components.Tone
+import com.example.ui.components.formatBytes
+import com.example.ui.components.formatRelativeAge
+import com.example.ui.theme.SupportTheme
+import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+private sealed interface TicketUiState {
+    data object Loading : TicketUiState
+    data object Unavailable : TicketUiState
+    data class Error(val message: String) : TicketUiState
+    data class Ready(val detail: TicketDetail) : TicketUiState
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TicketScreen(
+    ticketId: TicketId,
+    repository: SupportRepository,
+    caps: SupportCapabilities,
+    onBack: () -> Unit,
+    onOpenDetails: (TicketId) -> Unit,
+    onOpenSplit: (TicketId) -> Unit,
+    onOpenPlayerControls: (TicketId) -> Unit,
+    onOpenFileIssue: (TicketId) -> Unit,
+    onOpenLog: (TicketId, String, String) -> Unit,
+    onOpenImage: (TicketId, String, String) -> Unit,
+    onOpenDraftReview: (TicketId, String) -> Unit,
+    onOpenMacrosManager: () -> Unit,
+    onOpenTicket: (TicketId) -> Unit,
+    onShowMessage: (String) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var state by remember(ticketId) { mutableStateOf<TicketUiState>(TicketUiState.Loading) }
+    var audience by remember(ticketId) { mutableStateOf(ComposerAudience.REPLY) }
+    var draft by remember(ticketId, audience) { mutableStateOf(repository.getDraft(ticketId, audience)) }
+    var sending by remember { mutableStateOf(false) }
+    var roster by remember { mutableStateOf<List<StaffRef>>(emptyList()) }
+    var macros by remember { mutableStateOf<List<MacroInfo>>(emptyList()) }
+
+    // Sheet toggles
+    var showActions by remember { mutableStateOf(false) }
+    var showSendOptions by remember { mutableStateOf(false) }
+    var showResolveSheet by remember { mutableStateOf(false) }
+    var sendAndResolveMode by remember { mutableStateOf(false) }
+    var showSnooze by remember { mutableStateOf(false) }
+    var showEscalate by remember { mutableStateOf(false) }
+    var showRequestFiles by remember { mutableStateOf(false) }
+    var showMacros by remember { mutableStateOf(false) }
+    var showMerge by remember { mutableStateOf(false) }
+    var showOwnership by remember { mutableStateOf(false) }
+    var showCloseConfirm by remember { mutableStateOf(false) }
+    var selectedMessage by remember { mutableStateOf<TicketMessage?>(null) }
+    var editingMessage by remember { mutableStateOf<TicketMessage?>(null) }
+    var editText by remember { mutableStateOf("") }
+    var deletingMessage by remember { mutableStateOf<TicketMessage?>(null) }
+    var flaggingMessage by remember { mutableStateOf<TicketMessage?>(null) }
+    var flagNote by remember { mutableStateOf("") }
+    var flagKind by remember { mutableStateOf("wrong") }
+    var flagRetract by remember { mutableStateOf(false) }
+    var raceOwnerName by remember { mutableStateOf<String?>(null) }
+    var partialPending by remember { mutableStateOf<SendAndResolvePending?>(null) }
+    var unknownOutcome by remember { mutableStateOf(false) }
+
+    val listState = rememberLazyListState()
+    val atBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()
+            last == null || last.index >= info.totalItemsCount - 2
+        }
+    }
+
+    suspend fun loadTicket(markRead: Boolean = true) {
+        when (val r = repository.getTicket(ticketId, markRead)) {
+            is ApiResult.Ok -> {
+                state = TicketUiState.Ready(r.value)
+            }
+            is ApiResult.Err -> {
+                state = if (r.kind == ApiErrorKind.NOT_FOUND || r.kind == ApiErrorKind.FORBIDDEN) {
+                    TicketUiState.Unavailable
+                } else if (state is TicketUiState.Ready) {
+                    onShowMessage(r.message)
+                    state
+                } else {
+                    TicketUiState.Error(r.message)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(ticketId) {
+        loadTicket(markRead = true)
+        if (caps.canAssignSupport) {
+            val r = repository.getStaffRoster()
+            if (r is ApiResult.Ok) roster = r.value
+        }
+    }
+
+    LaunchedEffect(ticketId) {
+        repository.invalidations.collect { sig ->
+            when (sig) {
+                is InvalidationSignal.TicketRemoved -> if (sig.ticketId == ticketId) {
+                    state = TicketUiState.Unavailable
+                }
+                is InvalidationSignal.TicketChanged -> if (sig.ticketId == ticketId) {
+                    loadTicket(markRead = false)
+                }
+                InvalidationSignal.Resync -> loadTicket(markRead = false)
+                else -> Unit
+            }
+        }
+    }
+
+    fun updateDraft(next: StagedDraft) {
+        val bumped = next.copy(revision = next.revision + 1)
+        draft = bumped
+        repository.saveDraft(ticketId, audience, bumped)
+    }
+
+    fun switchAudience(target: ComposerAudience) {
+        repository.saveDraft(ticketId, audience, draft)
+        audience = target
+        draft = repository.getDraft(ticketId, target)
+    }
+
+    suspend fun performSend(
+        asHelper: Boolean = false,
+        triage: Boolean = false,
+        offersFix: Boolean = false,
+        resolveAfter: Pair<ResolutionOutcome, String?>? = null,
+    ) {
+        val detail = (state as? TicketUiState.Ready)?.detail ?: return
+        val sendingDraft = draft
+        val sendingAud = audience
+        if (sendingDraft.text.isBlank() && sendingDraft.stagedImages.none { it.uploadedId != null }) return
+        sending = true
+        val res = repository.postMessage(
+            ticketId = ticketId,
+            content = sendingDraft.text.trim(),
+            audience = sendingAud,
+            asHelper = asHelper,
+            triage = triage,
+            offersFix = offersFix,
+            macroId = sendingDraft.macroId,
+            imageIds = sendingDraft.stagedImages.mapNotNull { it.uploadedId },
+        )
+        when (res) {
+            is ApiResult.Ok -> {
+                repository.clearDraft(ticketId, sendingAud, sendingDraft.revision)
+                if (audience == sendingAud) draft = StagedDraft()
+                if (resolveAfter != null) {
+                    val (outcome, outcomeDetail) = resolveAfter
+                    val up = repository.updateTicket(
+                        ticketId,
+                        TicketUpdatePatch(status = TicketStatus.RESOLVED, resolution = outcome, resolutionDetail = outcomeDetail),
+                    )
+                    if (up is ApiResult.Err) {
+                        partialPending = SendAndResolvePending(
+                            ticketId = ticketId,
+                            messageId = res.value.message?.id,
+                            resolution = outcome,
+                            resolutionDetail = outcomeDetail,
+                            errorMessage = up.message,
+                        )
+                    } else {
+                        onShowMessage("Reply sent and ticket resolved as ${outcome.label}.")
+                    }
+                } else {
+                    onShowMessage(
+                        when (sendingAud) {
+                            ComposerAudience.REPLY -> if (res.value.claimed) "Reply sent and ticket claimed." else "Reply sent."
+                            ComposerAudience.NOTE -> "Internal note saved."
+                            ComposerAudience.WHISPER -> "Whisper recorded for ${detail.personaName}."
+                        },
+                    )
+                }
+                loadTicket(markRead = true)
+            }
+            is ApiResult.Err -> {
+                if (res.kind == ApiErrorKind.CONFLICT) {
+                    loadTicket(markRead = false)
+                    val refreshed = (state as? TicketUiState.Ready)?.detail
+                    raceOwnerName = refreshed?.summary?.assigneeName ?: "Another staff member"
+                } else if (res.kind == ApiErrorKind.NETWORK || res.kind == ApiErrorKind.SERVER_ERROR) {
+                    unknownOutcome = true
+                } else {
+                    onShowMessage(res.message)
+                }
+            }
+        }
+        sending = false
+    }
+
+    val ready = (state as? TicketUiState.Ready)?.detail
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                navigationIcon = {
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("ticket_back_button")) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                title = {
+                    Column {
+                        Text(
+                            text = ready?.summary?.number?.toString() ?: "Ticket",
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1,
+                        )
+                        if (ready != null) {
+                            Text(
+                                text = ready.summary.subject,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SupportTheme.colors.mutedInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                },
+                actions = {
+                    if (ready != null) {
+                        IconButton(
+                            onClick = {
+                                scope.launch {
+                                    when (val r = repository.setWatching(ticketId, !ready.watching)) {
+                                        is ApiResult.Ok -> {
+                                            loadTicket(markRead = false)
+                                            onShowMessage(if (ready.watching) "Stopped watching." else "Watching ticket.")
+                                        }
+                                        is ApiResult.Err -> onShowMessage(r.message)
+                                    }
+                                }
+                            },
+                        ) {
+                            Icon(
+                                if (ready.watching) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                contentDescription = if (ready.watching) "Stop watching" else "Watch ticket",
+                            )
+                        }
+                        IconButton(onClick = { showActions = true }, modifier = Modifier.testTag("ticket_actions_button")) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "Ticket actions")
+                        }
+                    }
+                },
+            )
+        },
+        bottomBar = {
+            if (ready != null && ready.summary.status != TicketStatus.CLOSED && ready.summary.status != TicketStatus.RESOLVED) {
+                TicketComposer(
+                    detail = ready,
+                    audience = audience,
+                    draft = draft,
+                    sending = sending,
+                    onSelectAudience = ::switchAudience,
+                    onTextChange = { updateDraft(draft.copy(text = it)) },
+                    onStageImage = { staged, bytes ->
+                        updateDraft(draft.copy(stagedImages = draft.stagedImages + staged))
+                        scope.launch {
+                            when (val r = repository.uploadImage(ticketId, staged.fileName, staged.contentType, bytes)) {
+                                is ApiResult.Ok -> {
+                                    val updated = draft.stagedImages.map {
+                                        if (it.localId == staged.localId) it.copy(uploading = false, uploadedId = r.value) else it
+                                    }
+                                    updateDraft(draft.copy(stagedImages = updated))
+                                }
+                                is ApiResult.Err -> {
+                                    val updated = draft.stagedImages.map {
+                                        if (it.localId == staged.localId) it.copy(uploading = false, error = r.message) else it
+                                    }
+                                    updateDraft(draft.copy(stagedImages = updated))
+                                }
+                            }
+                        }
+                    },
+                    onRemoveImage = { id ->
+                        updateDraft(draft.copy(stagedImages = draft.stagedImages.filterNot { it.localId == id }))
+                    },
+                    onOpenMacros = {
+                        scope.launch {
+                            val r = repository.listMacros()
+                            if (r is ApiResult.Ok) macros = r.value
+                            showMacros = true
+                        }
+                    },
+                    onOpenRequestFiles = { showRequestFiles = true },
+                    onOpenSendOptions = { showSendOptions = true },
+                    onSend = { scope.launch { performSend() } },
+                    onError = onShowMessage,
+                )
+            }
+        },
+    ) { padding ->
+        when (val st = state) {
+            TicketUiState.Loading -> SkeletonTicketList(count = 6, modifier = Modifier.padding(padding))
+            TicketUiState.Unavailable -> Box(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                contentAlignment = Alignment.Center,
+            ) {
+                EmptyOrErrorPane(
+                    title = "Ticket unavailable",
+                    subtitle = "This ticket no longer exists or you don’t have access to it.",
+                    icon = Icons.Default.Lock,
+                    tone = Tone.INFO,
+                    primaryLabel = "Return to tickets",
+                    onPrimary = onBack,
+                )
+            }
+            is TicketUiState.Error -> Box(modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
+                ErrorInlineCard(message = st.message, onRetry = { scope.launch { loadTicket(true) } })
+            }
+            is TicketUiState.Ready -> {
+                val detail = st.detail
+                val attachmentMap = remember(detail.attachments) { detail.attachments.associateBy { it.id.value } }
+                val hasDraft = detail.messages.firstOrNull { it.draftState != null }
+
+                Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 760.dp)
+                            .align(Alignment.TopCenter),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        // Status + Ownership + Details strip
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                StatusBadge(
+                                    text = detail.summary.status.label,
+                                    tone = when (detail.summary.status) {
+                                        TicketStatus.OPEN -> Tone.SUCCESS
+                                        TicketStatus.PENDING, TicketStatus.ON_HOLD -> Tone.NOTE
+                                        else -> Tone.NEUTRAL
+                                    },
+                                )
+                                StatusBadge(
+                                    text = detail.summary.assigneeName ?: detail.summary.ownership.label,
+                                    tone = if (detail.summary.ownership.wire == "agent") Tone.FROST else Tone.INFO,
+                                    modifier = Modifier.clickable { showOwnership = true },
+                                )
+                                Spacer(Modifier.weight(1f))
+                                TextButton(
+                                    onClick = { onOpenDetails(ticketId) },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("ticket_details_button"),
+                                ) {
+                                    Text("Details >", color = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                        }
+
+                        if (detail.summary.unreachable) {
+                            item {
+                                InfoBanner("The player may be unreachable on their current channel.", Tone.DANGER)
+                            }
+                        }
+                        if (hasDraft != null) {
+                            item {
+                                InfoBanner(
+                                    title = "${detail.personaName} draft ready",
+                                    text = "Review proposed reply and actions before sending.",
+                                    tone = Tone.FROST,
+                                    actionLabel = "Review draft",
+                                    onAction = { onOpenDraftReview(ticketId, hasDraft.id.value.toString()) },
+                                )
+                            }
+                        }
+                        if (detail.summary.status == TicketStatus.RESOLVED) {
+                            item {
+                                InfoBanner(
+                                    title = "Resolved as ${detail.summary.resolution?.label ?: "Done"}",
+                                    text = "Closing is separate. On a closed ticket, a new player reply starts a new ticket.",
+                                    tone = Tone.SUCCESS,
+                                    actionLabel = if (detail.access.manage) "Close ticket" else null,
+                                    onAction = { showCloseConfirm = true },
+                                )
+                            }
+                            if (detail.access.manage) {
+                                item {
+                                    PrimaryPillButton(
+                                        text = "Reopen ticket",
+                                        onClick = {
+                                            scope.launch {
+                                                repository.updateTicket(ticketId, TicketUpdatePatch(status = TicketStatus.OPEN))
+                                                loadTicket(markRead = false)
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
+                        } else if (detail.summary.status == TicketStatus.CLOSED) {
+                            item {
+                                InfoBanner(
+                                    title = "Closed",
+                                    text = "This ticket is closed. A new message from the player starts a new ticket.",
+                                    tone = Tone.NEUTRAL,
+                                )
+                            }
+                        }
+
+                        // Messages timeline
+                        items(detail.messages, key = { it.id.value }) { msg ->
+                            MessageBubble(
+                                msg = msg,
+                                personaName = detail.personaName,
+                                attachments = msg.attachmentIds.mapNotNull { attachmentMap[it.value] },
+                                onOpenAttachment = { att ->
+                                    if (att.contentType.startsWith("image/")) {
+                                        onOpenImage(ticketId, att.id.value, att.fileName)
+                                    } else {
+                                        onOpenLog(ticketId, att.id.value, att.fileName)
+                                    }
+                                },
+                                onLongOrMenu = { selectedMessage = msg },
+                            )
+                        }
+                    }
+
+                    if (!atBottom) {
+                        SmallFloatingActionButton(
+                            onClick = {
+                                scope.launch {
+                                    val count = detail.messages.size
+                                    if (count > 0) listState.animateScrollToItem(count)
+                                }
+                            },
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(16.dp),
+                        ) {
+                            Icon(Icons.Default.ArrowDownward, contentDescription = "Jump to latest")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // All contextual sheets & dialogs
+    if (ready != null && showActions) {
+        TicketActionsSheet(
+            detail = ready,
+            caps = caps,
+            onResolveOrClose = {
+                if (ready.summary.status == TicketStatus.RESOLVED) showCloseConfirm = true
+                else { sendAndResolveMode = false; showResolveSheet = true }
+            },
+            onSnooze = { showSnooze = true },
+            onEscalate = { showEscalate = true },
+            onToggleWatch = {
+                scope.launch {
+                    repository.setWatching(ticketId, !ready.watching)
+                    loadTicket(markRead = false)
+                }
+            },
+            onFileIssue = { onOpenFileIssue(ticketId) },
+            onSplit = { onOpenSplit(ticketId) },
+            onMerge = { showMerge = true },
+            onPlayerControls = { onOpenPlayerControls(ticketId) },
+            onDismiss = { showActions = false },
+        )
+    }
+
+    if (ready != null && showOwnership) {
+        OwnershipSheet(
+            detail = ready,
+            roster = roster,
+            canAssignOthers = caps.canAssignSupport,
+            onClaim = { scope.launch { repository.claimTicket(ticketId); loadTicket(false) } },
+            onAssign = { uid ->
+                scope.launch {
+                    repository.updateTicket(ticketId, TicketUpdatePatch(assigneeId = com.example.core.model.FieldPatch.Set(uid)))
+                    loadTicket(false)
+                }
+            },
+            onHandBack = { w -> scope.launch { repository.handBackTicket(ticketId, w); loadTicket(false) } },
+            onRelease = { scope.launch { repository.releaseTicket(ticketId); loadTicket(false) } },
+            onTakeOver = { scope.launch { repository.takeOverTicket(ticketId); loadTicket(false) } },
+            onDismiss = { showOwnership = false },
+        )
+    }
+
+    if (showSendOptions && ready != null) {
+        SendOptionsSheet(
+            canResolve = ready.access.manage,
+            canTriage = ready.access.manage,
+            onSendPlain = { scope.launch { performSend() } },
+            onSendAndResolve = { sendAndResolveMode = true; showResolveSheet = true },
+            onSendAsTriage = { scope.launch { performSend(triage = true) } },
+            onAskIfFixed = { scope.launch { performSend(offersFix = true) } },
+            onInsertMacro = {
+                scope.launch {
+                    val r = repository.listMacros()
+                    if (r is ApiResult.Ok) macros = r.value
+                    showMacros = true
+                }
+            },
+            onDismiss = { showSendOptions = false },
+        )
+    }
+
+    if (showResolveSheet && ready != null) {
+        ResolveTicketSheet(
+            title = if (sendAndResolveMode) "Send and resolve" else "Resolve ticket",
+            confirmLabel = if (sendAndResolveMode) "Send & resolve" else "Resolve",
+            hasLinkedIssue = ready.linkedIssues.any { !it.isDraft && !it.isGone },
+            onConfirm = { outcome, outcomeDetail ->
+                scope.launch {
+                    if (sendAndResolveMode) {
+                        performSend(resolveAfter = outcome to outcomeDetail)
+                    } else {
+                        when (val r = repository.updateTicket(ticketId, TicketUpdatePatch(status = TicketStatus.RESOLVED, resolution = outcome, resolutionDetail = outcomeDetail))) {
+                            is ApiResult.Ok -> { onShowMessage("Ticket resolved as ${outcome.label}."); loadTicket(false) }
+                            is ApiResult.Err -> onShowMessage(r.message)
+                        }
+                    }
+                }
+            },
+            onDismiss = { showResolveSheet = false },
+        )
+    }
+
+    if (showSnooze && ready != null) {
+        SnoozeTicketSheet(
+            defaultProjectId = ready.summary.projectIds.firstOrNull()?.value,
+            onSnoozeTime = { hrs ->
+                scope.launch {
+                    val until = Instant.now().plusSeconds(hrs * 3600L)
+                    repository.updateTicket(ticketId, TicketUpdatePatch(snoozedUntil = com.example.core.model.FieldPatch.Set(until)))
+                    loadTicket(false)
+                }
+            },
+            onSnoozeRelease = { proj, ver ->
+                scope.launch {
+                    repository.updateTicket(
+                        ticketId,
+                        TicketUpdatePatch(snoozeRelease = com.example.core.model.FieldPatch.Set(com.example.core.model.SnoozeReleaseInfo(proj, null, ver))),
+                    )
+                    loadTicket(false)
+                }
+            },
+            onDismiss = { showSnooze = false },
+        )
+    }
+
+    if (showEscalate && ready != null) {
+        EscalateTicketSheet(
+            roster = roster,
+            alreadyEscalated = ready.summary.escalatedAt != null,
+            onEscalate = { note -> scope.launch { repository.escalateTicket(ticketId, note); loadTicket(false) } },
+            onPass = { uid, pid, note ->
+                scope.launch {
+                    repository.passEscalation(
+                        ticketId,
+                        userId = uid?.let { com.example.core.model.StaffId(it) },
+                        projectId = pid?.let { com.example.core.model.ProjectId(it) },
+                        note = note,
+                    )
+                    loadTicket(false)
+                }
+            },
+            onClear = { scope.launch { repository.clearEscalation(ticketId); loadTicket(false) } },
+            onDismiss = { showEscalate = false },
+        )
+    }
+
+    if (showRequestFiles && ready != null) {
+        val openKinds = ready.requests.filter { it.status == "requested" || it.status == "open" }.mapTo(mutableSetOf()) { it.kind }
+        RequestDiagnosticsSheet(
+            openKinds = openKinds,
+            onSubmit = { kinds ->
+                scope.launch {
+                    when (val r = repository.addDiagnosticRequests(ticketId, kinds)) {
+                        is ApiResult.Ok -> { onShowMessage("Requested ${kinds.size} file(s)."); loadTicket(false) }
+                        is ApiResult.Err -> onShowMessage(r.message)
+                    }
+                }
+            },
+            onDismiss = { showRequestFiles = false },
+        )
+    }
+
+    if (showMacros) {
+        MacroPickerSheet(
+            macros = macros,
+            onPick = { m ->
+                scope.launch {
+                    val rendered = repository.renderMacro(m.id, ticketId)
+                    val text = if (rendered is ApiResult.Ok) rendered.value else m.body
+                    updateDraft(draft.copy(text = if (draft.text.isBlank()) text else "${draft.text}\n$text", macroId = m.id))
+                }
+            },
+            onManageMacros = onOpenMacrosManager,
+            onDismiss = { showMacros = false },
+        )
+    }
+
+    if (showMerge && ready != null) {
+        MergeTicketSheet(
+            sourceNumber = ready.summary.number.toString(),
+            onLookup = { num ->
+                val res = repository.listTickets(com.example.core.model.TicketFilter(view = com.example.core.model.QueueView.ALL, query = num))
+                val match = (res as? ApiResult.Ok)?.value?.items?.firstOrNull { it.number.value.toString() == num && it.id != ticketId }
+                match?.let { it.id.value to it.subject }
+            },
+            onConfirmMerge = { destId ->
+                scope.launch {
+                    when (val r = repository.mergeTicket(ticketId, TicketId(destId))) {
+                        is ApiResult.Ok -> { onShowMessage("Merged ticket."); onOpenTicket(TicketId(destId)) }
+                        is ApiResult.Err -> onShowMessage(r.message)
+                    }
+                }
+            },
+            onDismiss = { showMerge = false },
+        )
+    }
+
+    val selMsg = selectedMessage
+    if (selMsg != null && ready != null) {
+        val isMine = selMsg.authorKind == AuthorKind.STAFF && caps.isSelf(selMsg.authorUserId?.value, selMsg.authorName)
+        MessageMenuSheet(
+            message = selMsg,
+            canEditOrDelete = isMine && selMsg.deletedAt == null,
+            canFlag = selMsg.authorKind == AuthorKind.AGENT && selMsg.deletedAt == null,
+            onEdit = { editingMessage = selMsg; editText = selMsg.content },
+            onDelete = { deletingMessage = selMsg },
+            onFlag = { flaggingMessage = selMsg; flagNote = ""; flagKind = "wrong"; flagRetract = false },
+            onSplit = { onOpenSplit(ticketId) },
+            onDismiss = { selectedMessage = null },
+        )
+    }
+
+    val editTarget = editingMessage
+    if (editTarget != null) {
+        AlertDialog(
+            onDismissRequest = { editingMessage = null },
+            title = { Text("Edit message") },
+            text = {
+                OutlinedTextField(value = editText, onValueChange = { editText = it }, maxLines = 6, modifier = Modifier.fillMaxWidth())
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        when (val r = repository.editMessage(ticketId, editTarget.id, editText.trim())) {
+                            is ApiResult.Ok -> loadTicket(false)
+                            is ApiResult.Err -> onShowMessage(r.message)
+                        }
+                        editingMessage = null
+                    }
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { editingMessage = null }) { Text("Cancel") } },
+        )
+    }
+
+    val delTarget = deletingMessage
+    if (delTarget != null) {
+        AlertDialog(
+            onDismissRequest = { deletingMessage = null },
+            title = { Text("Delete message?") },
+            text = { Text("This removes the message from the conversation.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        when (val r = repository.deleteMessage(ticketId, delTarget.id)) {
+                            is ApiResult.Ok -> loadTicket(false)
+                            is ApiResult.Err -> onShowMessage(r.message)
+                        }
+                        deletingMessage = null
+                    }
+                }) { Text("Delete", color = SupportTheme.colors.dangerInk) }
+            },
+            dismissButton = { TextButton(onClick = { deletingMessage = null }) { Text("Cancel") } },
+        )
+    }
+
+    val flagTarget = flaggingMessage
+    if (flagTarget != null) {
+        AlertDialog(
+            onDismissRequest = { flaggingMessage = null },
+            title = { Text("Flag reply") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("wrong" to "Wrong", "tone" to "Tone", "unsafe" to "Unsafe").forEach { (k, label) ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.clickable { flagKind = k }.fillMaxWidth(),
+                        ) {
+                            androidx.compose.material3.RadioButton(selected = flagKind == k, onClick = { flagKind = k })
+                            Text(label)
+                        }
+                    }
+                    OutlinedTextField(value = flagNote, onValueChange = { flagNote = it }, label = { Text("Internal note") }, modifier = Modifier.fillMaxWidth())
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { flagRetract = !flagRetract }) {
+                        androidx.compose.material3.Checkbox(checked = flagRetract, onCheckedChange = { flagRetract = it })
+                        Text("Also retract this reply")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        when (val r = repository.flagMessage(flagTarget.id, flagKind, flagNote.trim().ifBlank { null }, flagRetract)) {
+                            is ApiResult.Ok -> { onShowMessage("Flagged for review."); loadTicket(false) }
+                            is ApiResult.Err -> onShowMessage(r.message)
+                        }
+                        flaggingMessage = null
+                    }
+                }) { Text("Send to review") }
+            },
+            dismissButton = { TextButton(onClick = { flaggingMessage = null }) { Text("Cancel") } },
+        )
+    }
+
+    if (showCloseConfirm && ready != null) {
+        AlertDialog(
+            onDismissRequest = { showCloseConfirm = false },
+            title = { Text("Close ${ready.summary.number}?") },
+            text = { Text("Closing ends this conversation. A future reply from the player starts a new ticket.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        repository.updateTicket(ticketId, TicketUpdatePatch(status = TicketStatus.CLOSED))
+                        showCloseConfirm = false
+                        loadTicket(false)
+                    }
+                }) { Text("Close ticket", color = SupportTheme.colors.dangerInk) }
+            },
+            dismissButton = { TextButton(onClick = { showCloseConfirm = false }) { Text("Cancel") } },
+        )
+    }
+
+    val ownerName = raceOwnerName
+    if (ownerName != null) {
+        OwnershipRaceSheet(
+            ownerName = ownerName,
+            canTakeOver = caps.canAssignSupport,
+            onReplyAsHelper = { scope.launch { performSend(asHelper = true) } },
+            onRequestHandover = { scope.launch { repository.requestHandover(ticketId); onShowMessage("Handover requested.") } },
+            onTakeOver = { scope.launch { repository.takeOverTicket(ticketId); loadTicket(false) } },
+            onDismiss = { raceOwnerName = null },
+        )
+    }
+
+    val pending = partialPending
+    if (pending != null) {
+        PartialSuccessSheet(
+            resolutionLabel = pending.resolution.label,
+            errorMessage = pending.errorMessage,
+            onRetryResolutionOnly = {
+                scope.launch {
+                    val r = repository.updateTicket(
+                        pending.ticketId,
+                        TicketUpdatePatch(status = TicketStatus.RESOLVED, resolution = pending.resolution, resolutionDetail = pending.resolutionDetail),
+                    )
+                    if (r is ApiResult.Ok) {
+                        partialPending = null
+                        onShowMessage("Ticket resolved as ${pending.resolution.label}.")
+                        loadTicket(false)
+                    } else if (r is ApiResult.Err) {
+                        partialPending = pending.copy(errorMessage = r.message)
+                    }
+                }
+            },
+            onDismiss = { partialPending = null },
+        )
+    }
+
+    if (unknownOutcome) {
+        SendOutcomeUnknownSheet(
+            draftPreview = draft.text,
+            onCheckLatest = {
+                unknownOutcome = false
+                scope.launch { loadTicket(markRead = false) }
+            },
+            onKeepDraft = { unknownOutcome = false },
+        )
+    }
+}
+
+@Composable
+private fun MessageBubble(
+    msg: TicketMessage,
+    personaName: String,
+    attachments: List<AttachmentInfo>,
+    onOpenAttachment: (AttachmentInfo) -> Unit,
+    onLongOrMenu: () -> Unit,
+) {
+    val isRight = msg.authorKind == AuthorKind.STAFF || msg.authorKind == AuthorKind.AGENT
+    val timeFmt = remember { DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault()) }
+
+    val (bg, fg) = when {
+        msg.internal && msg.toAgent -> SupportTheme.colors.frostSurface to SupportTheme.colors.frostInk
+        msg.internal -> SupportTheme.colors.noteSurface to SupportTheme.colors.noteInk
+        msg.authorKind == AuthorKind.AGENT -> SupportTheme.colors.frostSurface to MaterialTheme.colorScheme.onBackground
+        msg.authorKind == AuthorKind.STAFF -> SupportTheme.colors.selectedSurface to MaterialTheme.colorScheme.onBackground
+        else -> SupportTheme.colors.surfaceAlt to MaterialTheme.colorScheme.onBackground
+    }
+
+    val authorLabel = when {
+        msg.internal && msg.toAgent -> "Whisper to $personaName · ${msg.authorName ?: "Staff"}"
+        msg.internal -> "Internal note · ${msg.authorName ?: "Staff"}"
+        msg.authorKind == AuthorKind.AGENT -> personaName
+        msg.authorKind == AuthorKind.STAFF -> msg.authorName ?: "Staff"
+        msg.authorKind == AuthorKind.SYSTEM -> "System"
+        else -> "${msg.authorName ?: "Player"} · ${msg.channel.label}"
+    }
+
+    if (msg.authorKind == AuthorKind.SYSTEM) {
+        Text(
+            text = "${msg.content} · ${timeFmt.format(msg.createdAt)}",
+            style = MaterialTheme.typography.bodySmall,
+            color = SupportTheme.colors.mutedInk,
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        )
+        return
+    }
+
+    Box(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = if (isRight && !msg.internal) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
+        Surface(
+            color = bg,
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier
+                .widthIn(max = 520.dp)
+                .fillMaxWidth(if (msg.internal) 1f else 0.88f)
+                .clickable(role = Role.Button, onClick = onLongOrMenu),
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (msg.internal) {
+                        Icon(
+                            if (msg.toAgent) Icons.Default.SmartToy else Icons.Default.Lock,
+                            contentDescription = null,
+                            tint = fg,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                    Text(
+                        authorLabel,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = fg,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(timeFmt.format(msg.createdAt), style = MaterialTheme.typography.labelSmall, color = SupportTheme.colors.mutedInk)
+                }
+
+                if (msg.deletedAt != null) {
+                    Text("Message deleted", style = MaterialTheme.typography.bodyMedium, color = SupportTheme.colors.mutedInk)
+                } else {
+                    SafeDiscordText(content = msg.content, color = MaterialTheme.colorScheme.onBackground)
+                }
+
+                if (msg.internal) {
+                    Text(
+                        if (msg.toAgent) "Staff only · Recorded" else "Only staff can see this.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = fg,
+                    )
+                } else if (msg.delivery == "held" || msg.delivery == "failed") {
+                    StatusBadge(
+                        text = if (msg.delivery == "held") "Held for review" else "Delivery failed",
+                        tone = if (msg.delivery == "held") Tone.NOTE else Tone.DANGER,
+                    )
+                }
+
+                attachments.forEach { att ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.background)
+                            .clickable(role = Role.Button) { onOpenAttachment(att) }
+                            .heightIn(min = 48.dp)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            if (att.contentType.startsWith("image/")) Icons.Default.Image else Icons.Default.Description,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(att.fileName, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${formatBytes(att.sizeBytes)} · ${if (att.contentType.startsWith("image/")) "View image" else "View log"}", style = MaterialTheme.typography.bodySmall, color = SupportTheme.colors.mutedInk)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,742 @@
+package com.example.ui.navigation
+
+import android.net.Uri
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Inbox
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Inbox
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.example.AppContainer
+import com.example.core.model.AttachmentId
+import com.example.core.model.IncidentId
+import com.example.core.model.MessageId
+import com.example.core.model.QueueView
+import com.example.core.model.ReviewId
+import com.example.core.model.RootTab
+import com.example.core.model.SupportCapabilities
+import com.example.core.model.TicketId
+import com.example.core.model.TrackerIssueId
+import com.example.core.session.AuthState
+import com.example.ui.AppViewModel
+import com.example.ui.StreamBannerState
+import com.example.ui.access.AccessGateHost
+import com.example.ui.components.EmptyOrErrorPane
+import com.example.ui.components.Tone
+import com.example.ui.frost.DraftReviewScreen
+import com.example.ui.frost.LiveAutomationScreen
+import com.example.ui.frost.RegressionCaseScreen
+import com.example.ui.frost.ReviewScreen
+import com.example.ui.operations.CrashesScreen
+import com.example.ui.operations.IncidentDetailScreen
+import com.example.ui.operations.IncidentEditScreen
+import com.example.ui.operations.IncidentsScreen
+import com.example.ui.operations.IssueDetailScreen
+import com.example.ui.operations.IssueDraftScreen
+import com.example.ui.operations.IssuesTrackerScreen
+import com.example.ui.operations.ReleaseWatchesScreen
+import com.example.ui.operations.SendToTicketsScreen
+import com.example.ui.operations.TestBuildsScreen
+import com.example.ui.operations.UploadBuildScreen
+import com.example.ui.settings.AccountScreen
+import com.example.ui.settings.MacrosScreen
+import com.example.ui.settings.MoreScreen
+import com.example.ui.settings.MyStatusScreen
+import com.example.ui.settings.NotificationsScreen
+import com.example.ui.settings.RulesScreen
+import com.example.ui.settings.SettingsDetailScreen
+import com.example.ui.settings.SettingsIndexScreen
+import com.example.ui.settings.StatsScreen
+import com.example.ui.theme.AppearanceMode
+import com.example.ui.theme.SupportTheme
+import com.example.ui.ticket.DataExportsScreen
+import com.example.ui.ticket.EditTicketFieldsScreen
+import com.example.ui.ticket.ImageViewerScreen
+import com.example.ui.ticket.LogViewerScreen
+import com.example.ui.ticket.PlayerContextScreen
+import com.example.ui.ticket.PlayerControlsScreen
+import com.example.ui.ticket.SplitMessagesScreen
+import com.example.ui.ticket.TicketDetailsScreen
+import com.example.ui.ticket.TicketScreen
+import com.example.ui.ticket.TrackedProblemsScreen
+import com.example.ui.triage.FeedScreen
+import com.example.ui.triage.HomeScreen
+import com.example.ui.triage.QueueScreen
+
+@Composable
+fun PolyfrostSupportRoot(
+    viewModel: AppViewModel,
+    container: AppContainer,
+) {
+    val context = LocalContext.current
+    val authState by viewModel.authState.collectAsStateWithLifecycle()
+    val selectedEnv by viewModel.selectedEnvironment.collectAsStateWithLifecycle()
+    val appearanceMode by viewModel.appearanceMode.collectAsStateWithLifecycle()
+    val streamState by viewModel.streamState.collectAsStateWithLifecycle()
+    val browserUrl by viewModel.launchBrowserUrl.collectAsStateWithLifecycle()
+    val snackbarMsg by viewModel.snackbarMessage.collectAsStateWithLifecycle()
+    val pendingDeepLink by viewModel.pendingDeepLinkTicket.collectAsStateWithLifecycle()
+
+    LaunchedEffect(browserUrl) {
+        val url = browserUrl ?: return@LaunchedEffect
+        viewModel.consumeBrowserUrl()
+        AppViewModel.openCustomTab(context, url)
+    }
+
+    when (val auth = authState) {
+        is AuthState.Authorized -> {
+            // Keyed on sessionEpoch so sign-out or env switch discards all protected backstack/state.
+            key(auth.sessionEpoch.value) {
+                AuthenticatedWorkspace(
+                    caps = auth.capabilities,
+                    env = auth.env,
+                    container = container,
+                    appearanceMode = appearanceMode,
+                    streamState = streamState,
+                    pendingDeepLink = pendingDeepLink,
+                    snackbarMsg = snackbarMsg,
+                    onConsumeSnackbar = viewModel::consumeSnackbar,
+                    onShowMessage = viewModel::showMessage,
+                    onConsumeDeepLink = viewModel::consumeDeepLinkTicket,
+                    onReconnectSse = viewModel::reconnectSseNow,
+                    onSetAppearance = viewModel::setAppearanceMode,
+                    onSignOut = viewModel::signOut,
+                )
+            }
+        }
+        else -> {
+            AccessGateHost(
+                authState = auth,
+                selectedEnvironment = selectedEnv,
+                onSelectEnvironment = viewModel::selectEnvironment,
+                onSignInClick = viewModel::startSignIn,
+                onDeviceCodeSignInClick = viewModel::startDeviceCodeSignIn,
+                onOpenExternalUrl = viewModel::openExternalUrl,
+                onCancelAuth = viewModel::cancelAuth,
+                onRecheckAccess = viewModel::recheckAccess,
+                onSwitchAccount = viewModel::switchAccount,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AuthenticatedWorkspace(
+    caps: SupportCapabilities,
+    env: com.example.core.network.BackendEnvironment,
+    container: AppContainer,
+    appearanceMode: AppearanceMode,
+    streamState: StreamBannerState,
+    pendingDeepLink: TicketId?,
+    snackbarMsg: String?,
+    onConsumeSnackbar: () -> Unit,
+    onShowMessage: (String) -> Unit,
+    onConsumeDeepLink: () -> TicketId?,
+    onReconnectSse: () -> Unit,
+    onSetAppearance: (AppearanceMode) -> Unit,
+    onSignOut: () -> Unit,
+) {
+    val context = LocalContext.current
+    val navController = rememberNavController()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val rootTabs = remember(caps) { caps.availableRootTabs() }
+    val startRoute = remember(caps) { caps.defaultStartTab().route }
+    var queueInitialView by remember { mutableStateOf(if (caps.hasFullQueue) QueueView.UP_FOR_GRABS else QueueView.ESCALATED) }
+    var selectedDetailTicket by remember { mutableStateOf<TicketId?>(null) }
+
+    LaunchedEffect(snackbarMsg) {
+        val m = snackbarMsg ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(m)
+        onConsumeSnackbar()
+    }
+
+    LaunchedEffect(pendingDeepLink) {
+        if (pendingDeepLink != null) {
+            val tid = onConsumeDeepLink() ?: return@LaunchedEffect
+            navController.navigate(SupportRoutes.ticket(tid.value))
+        }
+    }
+
+    val backStack by navController.currentBackStackEntryAsState()
+    val currentRoute = backStack?.destination?.route
+    val isTopLevel = currentRoute in rootTabs.map { it.route }
+
+    fun navigateTab(tab: RootTab) {
+        navController.navigate(tab.route) {
+            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useRail = maxWidth >= 600.dp
+        val useTwoPane = maxWidth >= 840.dp
+
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            bottomBar = {
+                if (isTopLevel && !useRail) {
+                    NavigationBar(containerColor = MaterialTheme.colorScheme.background) {
+                        rootTabs.forEach { tab ->
+                            val selected = currentRoute == tab.route
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { navigateTab(tab) },
+                                icon = {
+                                    Icon(
+                                        imageVector = tabIcon(tab, selected),
+                                        contentDescription = tabLabel(tab),
+                                    )
+                                },
+                                label = { Text(tabLabel(tab)) },
+                                modifier = Modifier.testTag("nav_tab_${tab.route}"),
+                            )
+                        }
+                    }
+                }
+            },
+        ) { innerPadding ->
+            Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                if (useRail && isTopLevel) {
+                    NavigationRail(containerColor = MaterialTheme.colorScheme.background) {
+                        rootTabs.forEach { tab ->
+                            val selected = currentRoute == tab.route
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { navigateTab(tab) },
+                                icon = { Icon(tabIcon(tab, selected), contentDescription = tabLabel(tab)) },
+                                label = { Text(tabLabel(tab)) },
+                                modifier = Modifier.testTag("rail_tab_${tab.route}"),
+                            )
+                        }
+                    }
+                    VerticalDivider(color = SupportTheme.colors.divider)
+                }
+
+                Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                    NavHost(
+                        navController = navController,
+                        startDestination = startRoute,
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        composable(SupportRoutes.HOME) {
+                            HomeScreen(
+                                repository = container.repository,
+                                caps = caps,
+                                streamState = streamState,
+                                onReconnectSse = onReconnectSse,
+                                onOpenTicket = { tid -> navController.navigate(SupportRoutes.ticket(tid.value)) },
+                                onOpenQueue = { v ->
+                                    queueInitialView = v
+                                    navigateTab(RootTab.TICKETS)
+                                },
+                                onOpenFeed = { navigateTab(RootTab.FEED) },
+                                onOpenIncidents = { navController.navigate(SupportRoutes.INCIDENTS) },
+                                onOpenSearch = {
+                                    queueInitialView = QueueView.ALL
+                                    navigateTab(RootTab.TICKETS)
+                                },
+                                onOpenAccount = { navController.navigate(SupportRoutes.ACCOUNT) },
+                                onOpenApproval = { navController.navigate(SupportRoutes.LIVE) },
+                            )
+                        }
+
+                        composable(SupportRoutes.TICKETS) {
+                            if (useTwoPane) {
+                                Row(modifier = Modifier.fillMaxSize()) {
+                                    Box(modifier = Modifier.width(380.dp)) {
+                                        QueueScreen(
+                                            repository = container.repository,
+                                            caps = caps,
+                                            initialView = queueInitialView,
+                                            selectedTicketId = selectedDetailTicket,
+                                            streamState = streamState,
+                                            onReconnectSse = onReconnectSse,
+                                            onOpenTicket = { tid -> selectedDetailTicket = tid },
+                                            onOpenLive = { navController.navigate(SupportRoutes.LIVE) },
+                                            onOpenReview = { navController.navigate(SupportRoutes.REVIEW) },
+                                            onOpenIncidents = { navController.navigate(SupportRoutes.INCIDENTS) },
+                                            onShowMessage = onShowMessage,
+                                        )
+                                    }
+                                    VerticalDivider(color = SupportTheme.colors.divider)
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        val active = selectedDetailTicket
+                                        if (active != null) {
+                                            TicketScreen(
+                                                ticketId = active,
+                                                repository = container.repository,
+                                                caps = caps,
+                                                onBack = { selectedDetailTicket = null },
+                                                onOpenDetails = { navController.navigate(SupportRoutes.ticketDetails(it.value)) },
+                                                onOpenSplit = { navController.navigate(SupportRoutes.ticketSplit(it.value)) },
+                                                onOpenPlayerControls = { navController.navigate(SupportRoutes.ticketControls(it.value)) },
+                                                onOpenFileIssue = { navController.navigate(SupportRoutes.issueDraft(it.value)) },
+                                                onOpenLog = { t, a, fn -> navController.navigate(SupportRoutes.ticketLog(t.value, a, fn)) },
+                                                onOpenImage = { t, a, fn -> navController.navigate(SupportRoutes.ticketImage(t.value, a, fn)) },
+                                                onOpenDraftReview = { t, m -> navController.navigate(SupportRoutes.ticketDraft(t.value, m)) },
+                                                onOpenMacrosManager = { navController.navigate(SupportRoutes.MACROS) },
+                                                onOpenTicket = { selectedDetailTicket = it },
+                                                onShowMessage = onShowMessage,
+                                            )
+                                        } else {
+                                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                EmptyOrErrorPane("Select a ticket", "Pick a conversation from the queue to inspect it.", tone = Tone.INFO)
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                QueueScreen(
+                                    repository = container.repository,
+                                    caps = caps,
+                                    initialView = queueInitialView,
+                                    streamState = streamState,
+                                    onReconnectSse = onReconnectSse,
+                                    onOpenTicket = { tid -> navController.navigate(SupportRoutes.ticket(tid.value)) },
+                                    onOpenLive = { navController.navigate(SupportRoutes.LIVE) },
+                                    onOpenReview = { navController.navigate(SupportRoutes.REVIEW) },
+                                    onOpenIncidents = { navController.navigate(SupportRoutes.INCIDENTS) },
+                                    onShowMessage = onShowMessage,
+                                )
+                            }
+                        }
+
+                        composable(SupportRoutes.FEED) {
+                            FeedScreen(
+                                repository = container.repository,
+                                onOpenTicket = { tid -> navController.navigate(SupportRoutes.ticket(tid.value)) },
+                                onOpenApproval = { navController.navigate(SupportRoutes.LIVE) },
+                                onOpenIncident = { id -> navController.navigate(SupportRoutes.incident(id)) },
+                                onOpenIssue = { id -> navController.navigate(SupportRoutes.issue(id)) },
+                            )
+                        }
+
+                        composable(SupportRoutes.MORE) {
+                            MoreScreen(
+                                caps = caps,
+                                onOpenIncidents = { navController.navigate(SupportRoutes.INCIDENTS) },
+                                onOpenCrashes = { navController.navigate(SupportRoutes.CRASHES) },
+                                onOpenIssues = { navController.navigate(SupportRoutes.ISSUES) },
+                                onOpenBuilds = { navController.navigate(SupportRoutes.TEST_BUILDS) },
+                                onOpenMacros = { navController.navigate(SupportRoutes.MACROS) },
+                                onOpenRules = { navController.navigate(SupportRoutes.RULES) },
+                                onOpenStats = { navController.navigate(SupportRoutes.STATS) },
+                                onOpenSettings = { navController.navigate(SupportRoutes.SETTINGS_INDEX) },
+                                onOpenMyStatus = { navController.navigate(SupportRoutes.MY_STATUS) },
+                                onOpenAccount = { navController.navigate(SupportRoutes.ACCOUNT) },
+                            )
+                        }
+
+                        composable(
+                            SupportRoutes.TICKET_DETAIL,
+                            arguments = listOf(navArgument("ticketId") { type = NavType.StringType }),
+                        ) { entry ->
+                            val tid = TicketId(Uri.decode(entry.arguments?.getString("ticketId").orEmpty()))
+                            TicketScreen(
+                                ticketId = tid,
+                                repository = container.repository,
+                                caps = caps,
+                                onBack = { navController.popBackStack() },
+                                onOpenDetails = { navController.navigate(SupportRoutes.ticketDetails(it.value)) },
+                                onOpenSplit = { navController.navigate(SupportRoutes.ticketSplit(it.value)) },
+                                onOpenPlayerControls = { navController.navigate(SupportRoutes.ticketControls(it.value)) },
+                                onOpenFileIssue = { navController.navigate(SupportRoutes.issueDraft(it.value)) },
+                                onOpenLog = { t, a, fn -> navController.navigate(SupportRoutes.ticketLog(t.value, a, fn)) },
+                                onOpenImage = { t, a, fn -> navController.navigate(SupportRoutes.ticketImage(t.value, a, fn)) },
+                                onOpenDraftReview = { t, m -> navController.navigate(SupportRoutes.ticketDraft(t.value, m)) },
+                                onOpenMacrosManager = { navController.navigate(SupportRoutes.MACROS) },
+                                onOpenTicket = { navController.navigate(SupportRoutes.ticket(it.value)) },
+                                onShowMessage = onShowMessage,
+                            )
+                        }
+
+                        composable(
+                            SupportRoutes.TICKET_DETAILS,
+                            arguments = listOf(navArgument("ticketId") { type = NavType.StringType }),
+                        ) { entry ->
+                            val tid = TicketId(Uri.decode(entry.arguments?.getString("ticketId").orEmpty()))
+                            TicketDetailsScreen(
+                                ticketId = tid,
+                                repository = container.repository,
+                                onBack = { navController.popBackStack() },
+                                onOpenEditFields = { navController.navigate(SupportRoutes.ticketEdit(tid.value)) },
+                                onOpenPlayer = { navController.navigate(SupportRoutes.ticketPlayer(tid.value)) },
+                                onOpenProblems = { navController.navigate(SupportRoutes.ticketProblems(tid.value)) },
+                                onOpenWatches = { navController.navigate(SupportRoutes.ticketWatches(tid.value)) },
+                                onOpenIncidents = { navController.navigate(SupportRoutes.INCIDENTS) },
+                                onOpenLog = { a, fn -> navController.navigate(SupportRoutes.ticketLog(tid.value, a, fn)) },
+                                onOpenImage = { a, fn -> navController.navigate(SupportRoutes.ticketImage(tid.value, a, fn)) },
+                                onOpenIssue = { id -> navController.navigate(SupportRoutes.issue(id)) },
+                            )
+                        }
+
+                        composable(
+                            SupportRoutes.TICKET_EDIT_FIELDS,
+                            arguments = listOf(navArgument("ticketId") { type = NavType.StringType }),
+                        ) { entry ->
+                            val tid = TicketId(Uri.decode(entry.arguments?.getString("ticketId").orEmpty()))
+                            EditTicketFieldsScreen(tid, container.repository, { navController.popBackStack() }, onShowMessage)
+                        }
+
+                        composable(
+                            SupportRoutes.TICKET_SPLIT,
+                            arguments = listOf(navArgument("ticketId") { type = NavType.StringType }),
+                        ) { entry ->
+                            val tid = TicketId(Uri.decode(entry.arguments?.getString("ticketId").orEmpty()))
+                            SplitMessagesScreen(
+                                ticketId = tid,
+                                repository = container.repository,
+                                onBack = { navController.popBackStack() },
+                                onOpenNewTicket = { newId -> navController.navigate(SupportRoutes.ticket(newId.value)) },
+                                onShowMessage = onShowMessage,
+                            )
+                        }
+
+                        composable(
+                            SupportRoutes.TICKET_PROBLEMS,
+                            arguments = listOf(navArgument("ticketId") { type = NavType.StringType }),
+                        ) { entry ->
+                            val tid = TicketId(Uri.decode(entry.arguments?.getString("ticketId").orEmpty()))
+                            TrackedProblemsScreen(tid, container.repository) { navController.popBackStack() }
+                        }
+
+                        composable(
+                            SupportRoutes.TICKET_RELEASE_WATCHES,
+                            arguments = listOf(navArgument("ticketId") { type = NavType.StringType }),
+                        ) { entry ->
+                            val tid = TicketId(Uri.decode(entry.arguments?.getString("ticketId").orEmpty()))
+                            ReleaseWatchesScreen(tid, container.repository, { navController.popBackStack() }, onShowMessage)
+                        }
+
+                        composable(
+                            SupportRoutes.TICKET_PLAYER,
+                            arguments = listOf(navArgument("ticketId") { type = NavType.StringType }),
+                        ) { entry ->
+                            val tid = TicketId(Uri.decode(entry.arguments?.getString("ticketId").orEmpty()))
+                            PlayerContextScreen(
+                                ticketId = tid,
+                                repository = container.repository,
+                                onBack = { navController.popBackStack() },
+                                onOpenControls = { navController.navigate(SupportRoutes.ticketControls(tid.value)) },
+                                onShowMessage = onShowMessage,
+                            )
+                        }
+
+                        composable(
+                            SupportRoutes.TICKET_CONTROLS,
+                            arguments = listOf(navArgument("ticketId") { type = NavType.StringType }),
+                        ) { entry ->
+                            val tid = TicketId(Uri.decode(entry.arguments?.getString("ticketId").orEmpty()))
+                            PlayerControlsScreen(
+                                ticketId = tid,
+                                repository = container.repository,
+                                caps = caps,
+                                onBack = { navController.popBackStack() },
+                                onOpenExports = { navController.navigate(SupportRoutes.ticketExports(tid.value)) },
+                                onShowMessage = onShowMessage,
+                            )
+                        }
+
+                        composable(
+                            SupportRoutes.TICKET_EXPORTS,
+                            arguments = listOf(navArgument("ticketId") { type = NavType.StringType }),
+                        ) { entry ->
+                            val tid = TicketId(Uri.decode(entry.arguments?.getString("ticketId").orEmpty()))
+                            DataExportsScreen(
+                                ticketId = tid,
+                                repository = container.repository,
+                                onBack = { navController.popBackStack() },
+                                onOpenUrl = { url -> AppViewModel.openCustomTab(context, url) },
+                                onShowMessage = onShowMessage,
+                            )
+                        }
+
+                        composable(
+                            SupportRoutes.TICKET_LOG,
+                            arguments = listOf(
+                                navArgument("ticketId") { type = NavType.StringType },
+                                navArgument("attachmentId") { type = NavType.StringType },
+                                navArgument("fileName") { type = NavType.StringType },
+                            ),
+                        ) { entry ->
+                            val aid = AttachmentId(Uri.decode(entry.arguments?.getString("attachmentId").orEmpty()))
+                            val fn = Uri.decode(entry.arguments?.getString("fileName").orEmpty())
+                            LogViewerScreen(aid, fn, container.repository, { navController.popBackStack() }, onShowMessage)
+                        }
+
+                        composable(
+                            SupportRoutes.TICKET_IMAGE,
+                            arguments = listOf(
+                                navArgument("ticketId") { type = NavType.StringType },
+                                navArgument("attachmentId") { type = NavType.StringType },
+                                navArgument("fileName") { type = NavType.StringType },
+                            ),
+                        ) { entry ->
+                            val aid = Uri.decode(entry.arguments?.getString("attachmentId").orEmpty())
+                            val fn = Uri.decode(entry.arguments?.getString("fileName").orEmpty())
+                            val url = "${env.baseUrl}v1/admin/support/attachments/${Uri.encode(aid)}/content"
+                            ImageViewerScreen(url, fn, container.imageLoader) { navController.popBackStack() }
+                        }
+
+                        composable(
+                            SupportRoutes.TICKET_DRAFT_REVIEW,
+                            arguments = listOf(
+                                navArgument("ticketId") { type = NavType.StringType },
+                                navArgument("messageId") { type = NavType.StringType },
+                            ),
+                        ) { entry ->
+                            val tid = TicketId(Uri.decode(entry.arguments?.getString("ticketId").orEmpty()))
+                            val mid = MessageId(Uri.decode(entry.arguments?.getString("messageId").orEmpty()).toLongOrNull() ?: 0L)
+                            DraftReviewScreen(tid, mid, container.repository, { navController.popBackStack() }, onShowMessage)
+                        }
+
+                        composable(SupportRoutes.LIVE) {
+                            LiveAutomationScreen(
+                                repository = container.repository,
+                                caps = caps,
+                                onBack = { navController.popBackStack() },
+                                onOpenTicket = { navController.navigate(SupportRoutes.ticket(it.value)) },
+                                onShowMessage = onShowMessage,
+                            )
+                        }
+
+                        composable(SupportRoutes.REVIEW) {
+                            ReviewScreen(
+                                repository = container.repository,
+                                onBack = { navController.popBackStack() },
+                                onOpenTicket = { navController.navigate(SupportRoutes.ticket(it.value)) },
+                                onOpenRegressionCase = { rid -> navController.navigate(SupportRoutes.regressionCase(rid.value)) },
+                                onShowMessage = onShowMessage,
+                            )
+                        }
+
+                        composable(
+                            SupportRoutes.REGRESSION_CASE,
+                            arguments = listOf(navArgument("reviewId") { type = NavType.StringType }),
+                        ) { entry ->
+                            val rid = ReviewId(Uri.decode(entry.arguments?.getString("reviewId").orEmpty()))
+                            RegressionCaseScreen(rid, { navController.popBackStack() }, onShowMessage)
+                        }
+
+                        composable(SupportRoutes.INCIDENTS) {
+                            IncidentsScreen(
+                                repository = container.repository,
+                                caps = caps,
+                                onBack = { navController.popBackStack() },
+                                onOpenIncident = { id -> navController.navigate(SupportRoutes.incident(id.value)) },
+                                onCreateIncident = { navController.navigate(SupportRoutes.incidentEdit("new")) },
+                                onShowMessage = onShowMessage,
+                            )
+                        }
+
+                        composable(
+                            SupportRoutes.INCIDENT_DETAIL,
+                            arguments = listOf(navArgument("incidentId") { type = NavType.StringType }),
+                        ) { entry ->
+                            val id = IncidentId(Uri.decode(entry.arguments?.getString("incidentId").orEmpty()))
+                            IncidentDetailScreen(
+                                incidentId = id,
+                                repository = container.repository,
+                                caps = caps,
+                                onBack = { navController.popBackStack() },
+                                onEdit = { navController.navigate(SupportRoutes.incidentEdit(id.value)) },
+                                onShowMessage = onShowMessage,
+                            )
+                        }
+
+                        composable(
+                            SupportRoutes.INCIDENT_EDIT,
+                            arguments = listOf(navArgument("incidentId") { type = NavType.StringType }),
+                        ) { entry ->
+                            val raw = Uri.decode(entry.arguments?.getString("incidentId").orEmpty())
+                            val existing = if (raw == "new" || raw.isBlank()) null else IncidentId(raw)
+                            IncidentEditScreen(existing, container.repository, { navController.popBackStack() }, onShowMessage)
+                        }
+
+                        composable(SupportRoutes.CRASHES) {
+                            CrashesScreen(
+                                repository = container.repository,
+                                caps = caps,
+                                onBack = { navController.popBackStack() },
+                                onOpenTicket = { navController.navigate(SupportRoutes.ticket(it.value)) },
+                                onShowMessage = onShowMessage,
+                            )
+                        }
+
+                        composable(SupportRoutes.ISSUES) {
+                            IssuesTrackerScreen(
+                                repository = container.repository,
+                                caps = caps,
+                                onBack = { navController.popBackStack() },
+                                onOpenIssue = { navController.navigate(SupportRoutes.issue(it.value)) },
+                                onShowMessage = onShowMessage,
+                            )
+                        }
+
+                        composable(
+                            SupportRoutes.ISSUE_DETAIL,
+                            arguments = listOf(navArgument("issueId") { type = NavType.StringType }),
+                        ) { entry ->
+                            val id = TrackerIssueId(Uri.decode(entry.arguments?.getString("issueId").orEmpty()))
+                            IssueDetailScreen(
+                                issueId = id,
+                                repository = container.repository,
+                                caps = caps,
+                                onBack = { navController.popBackStack() },
+                                onOpenSendToTickets = { navController.navigate(SupportRoutes.issueSend(it.value)) },
+                            )
+                        }
+
+                        composable(
+                            SupportRoutes.ISSUE_DRAFT,
+                            arguments = listOf(navArgument("ticketId") { type = NavType.StringType }),
+                        ) { entry ->
+                            val tid = TicketId(Uri.decode(entry.arguments?.getString("ticketId").orEmpty()))
+                            IssueDraftScreen(tid, container.repository, { navController.popBackStack() }, onShowMessage)
+                        }
+
+                        composable(
+                            SupportRoutes.ISSUE_SEND,
+                            arguments = listOf(navArgument("issueId") { type = NavType.StringType }),
+                        ) { entry ->
+                            val id = TrackerIssueId(Uri.decode(entry.arguments?.getString("issueId").orEmpty()))
+                            SendToTicketsScreen(id, container.repository, { navController.popBackStack() }, onShowMessage)
+                        }
+
+                        composable(SupportRoutes.TEST_BUILDS) {
+                            TestBuildsScreen(
+                                repository = container.repository,
+                                caps = caps,
+                                onBack = { navController.popBackStack() },
+                                onUploadBuild = { tid -> navController.navigate(SupportRoutes.uploadBuild(tid)) },
+                                onOpenWatches = { tid -> navController.navigate(SupportRoutes.ticketWatches(tid.value)) },
+                                onShowMessage = onShowMessage,
+                            )
+                        }
+
+                        composable(
+                            SupportRoutes.UPLOAD_BUILD,
+                            arguments = listOf(navArgument("ticketId") { type = NavType.StringType }),
+                        ) { entry ->
+                            val tid = Uri.decode(entry.arguments?.getString("ticketId").orEmpty())
+                            UploadBuildScreen(tid, container.repository, { navController.popBackStack() }, onShowMessage)
+                        }
+
+                        composable(SupportRoutes.MACROS) {
+                            MacrosScreen(container.repository, caps, { navController.popBackStack() }, onShowMessage)
+                        }
+
+                        composable(SupportRoutes.RULES) {
+                            RulesScreen(container.repository, caps, { navController.popBackStack() }, onShowMessage)
+                        }
+
+                        composable(SupportRoutes.STATS) {
+                            StatsScreen(container.repository) { navController.popBackStack() }
+                        }
+
+                        composable(SupportRoutes.SETTINGS_INDEX) {
+                            SettingsIndexScreen(
+                                caps = caps,
+                                onBack = { navController.popBackStack() },
+                                onOpenTab = { t -> navController.navigate(SupportRoutes.settingsTab(t)) },
+                            )
+                        }
+
+                        composable(
+                            SupportRoutes.SETTINGS_DETAIL,
+                            arguments = listOf(navArgument("tab") { type = NavType.StringType }),
+                        ) { entry ->
+                            val tab = Uri.decode(entry.arguments?.getString("tab").orEmpty())
+                            SettingsDetailScreen(tab, container.repository, caps, { navController.popBackStack() }, onShowMessage)
+                        }
+
+                        composable(SupportRoutes.MY_STATUS) {
+                            MyStatusScreen(
+                                repository = container.repository,
+                                onBack = { navController.popBackStack() },
+                                onOpenNotifications = { navController.navigate(SupportRoutes.NOTIFICATIONS) },
+                                onOpenAccount = { navController.navigate(SupportRoutes.ACCOUNT) },
+                                onShowMessage = onShowMessage,
+                            )
+                        }
+
+                        composable(SupportRoutes.NOTIFICATIONS) {
+                            NotificationsScreen(container.repository, { navController.popBackStack() }, onShowMessage)
+                        }
+
+                        composable(SupportRoutes.ACCOUNT) {
+                            AccountScreen(
+                                repository = container.repository,
+                                caps = caps,
+                                environment = env,
+                                appearanceMode = appearanceMode,
+                                onSetAppearance = onSetAppearance,
+                                onSignOut = onSignOut,
+                                onBack = { navController.popBackStack() },
+                                onShowMessage = onShowMessage,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun tabLabel(tab: RootTab): String = when (tab) {
+    RootTab.HOME -> "Home"
+    RootTab.TICKETS -> "Tickets"
+    RootTab.FEED -> "Feed"
+    RootTab.MORE -> "More"
+}
+
+private fun tabIcon(tab: RootTab, selected: Boolean) = when (tab) {
+    RootTab.HOME -> if (selected) Icons.Filled.Home else Icons.Outlined.Home
+    RootTab.TICKETS -> if (selected) Icons.Filled.Inbox else Icons.Outlined.Inbox
+    RootTab.FEED -> if (selected) Icons.Filled.Notifications else Icons.Outlined.Notifications
+    RootTab.MORE -> if (selected) Icons.Filled.GridView else Icons.Outlined.GridView
+}
