@@ -128,10 +128,28 @@ object DiscordText {
         return out
     }
 
+    private val MARKDOWN_CACHE_LOCK = Any()
+    private const val MARKDOWN_CACHE_MAX = 256
+    private val markdownCache = object : LinkedHashMap<String, List<MarkdownBlock>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MarkdownBlock>>?): Boolean =
+            size > MARKDOWN_CACHE_MAX
+    }
+
+    fun clearMarkdownCache() {
+        synchronized(MARKDOWN_CACHE_LOCK) { markdownCache.clear() }
+    }
+
     /**
      * Parses Discord/GitHub-style markdown into safe structured blocks without HTML/WebView.
+     * Results are memoized in an LRU cache to keep scrolling smooth.
      */
     fun parseMarkdownBlocks(content: String): List<MarkdownBlock> {
+        val shouldCache = content.length <= 16_000
+        if (shouldCache) {
+            synchronized(MARKDOWN_CACHE_LOCK) {
+                markdownCache[content]?.let { return it }
+            }
+        }
         val normalized = content.replace("\r\n", "\n").replace("\r", "\n")
         val lines = normalized.split("\n")
         val blocks = mutableListOf<MarkdownBlock>()
@@ -209,6 +227,11 @@ object DiscordText {
         }
         flushParagraph()
 
+        if (shouldCache) {
+            synchronized(MARKDOWN_CACHE_LOCK) {
+                markdownCache[content] = blocks
+            }
+        }
         return blocks
     }
 

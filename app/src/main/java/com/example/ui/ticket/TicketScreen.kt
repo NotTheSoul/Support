@@ -27,14 +27,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.NorthEast
+import androidx.compose.material.icons.filled.PauseCircle
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -77,8 +83,10 @@ import com.example.core.model.StaffRef
 import com.example.core.model.StagedDraft
 import com.example.core.model.SupportCapabilities
 import com.example.core.model.TicketDetail
+import com.example.core.model.TicketEventItem
 import com.example.core.model.TicketId
 import com.example.core.model.TicketMessage
+import com.example.core.model.TicketOwnership
 import com.example.core.model.TicketStatus
 import com.example.core.network.ApiErrorKind
 import com.example.core.network.ApiResult
@@ -94,7 +102,6 @@ import com.example.ui.components.SkeletonTicketList
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.Tone
 import com.example.ui.components.formatBytes
-import com.example.ui.components.formatRelativeAge
 import com.example.ui.components.priorityLabel
 import com.example.ui.components.statusTone
 import com.example.ui.theme.SupportTheme
@@ -104,11 +111,29 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+private val MESSAGE_TIME_FMT: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault())
+
 private sealed interface TicketUiState {
     data object Loading : TicketUiState
     data object Unavailable : TicketUiState
     data class Error(val message: String) : TicketUiState
     data class Ready(val detail: TicketDetail) : TicketUiState
+}
+
+private sealed interface TimelineEntry {
+    val key: String
+    val timestamp: Instant
+
+    data class MessageEntry(val msg: TicketMessage) : TimelineEntry {
+        override val key: String get() = "m_${msg.id.value}"
+        override val timestamp: Instant get() = msg.createdAt
+    }
+
+    data class EventEntry(val event: TicketEventItem) : TimelineEntry {
+        override val key: String get() = "e_${event.id}"
+        override val timestamp: Instant get() = event.createdAt
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -130,12 +155,17 @@ fun TicketScreen(
     onShowMessage: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var state by remember(ticketId) { mutableStateOf<TicketUiState>(TicketUiState.Loading) }
+    val cachedDetail = remember(ticketId) { repository.peekTicket(ticketId) }
+    var state by remember(ticketId) {
+        mutableStateOf<TicketUiState>(
+            if (cachedDetail != null) TicketUiState.Ready(cachedDetail) else TicketUiState.Loading,
+        )
+    }
     var audience by remember(ticketId) { mutableStateOf(ComposerAudience.REPLY) }
     var draft by remember(ticketId, audience) { mutableStateOf(repository.getDraft(ticketId, audience)) }
     var sending by remember { mutableStateOf(false) }
-    var roster by remember { mutableStateOf<List<StaffRef>>(emptyList()) }
-    var macros by remember { mutableStateOf<List<MacroInfo>>(emptyList()) }
+    var roster by remember { mutableStateOf(repository.peekStaffRoster().orEmpty()) }
+    var macros by remember { mutableStateOf(repository.peekMacros().orEmpty()) }
 
     // Sheet toggles
     var showActions by remember { mutableStateOf(false) }
@@ -172,8 +202,8 @@ fun TicketScreen(
         }
     }
 
-    suspend fun loadTicket(markRead: Boolean = true) {
-        when (val r = repository.getTicket(ticketId, markRead)) {
+    suspend fun loadTicket(markRead: Boolean = true, forceRefresh: Boolean = false) {
+        when (val r = repository.getTicket(ticketId, markRead, forceRefresh = forceRefresh)) {
             is ApiResult.Ok -> {
                 state = TicketUiState.Ready(r.value)
             }
@@ -191,9 +221,9 @@ fun TicketScreen(
     }
 
     LaunchedEffect(ticketId) {
-        loadTicket(markRead = true)
+        loadTicket(markRead = true, forceRefresh = false)
         if (caps.canAssignSupport) {
-            val r = repository.getStaffRoster()
+            val r = repository.getStaffRoster(forceRefresh = false)
             if (r is ApiResult.Ok) roster = r.value
         }
     }
@@ -205,9 +235,9 @@ fun TicketScreen(
                     state = TicketUiState.Unavailable
                 }
                 is InvalidationSignal.TicketChanged -> if (sig.ticketId == ticketId) {
-                    loadTicket(markRead = false)
+                    loadTicket(markRead = false, forceRefresh = true)
                 }
-                InvalidationSignal.Resync -> loadTicket(markRead = false)
+                InvalidationSignal.Resync -> loadTicket(markRead = false, forceRefresh = true)
                 else -> Unit
             }
         }
@@ -309,7 +339,18 @@ fun TicketScreen(
                     }
                 },
                 title = {
-                    Column {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .then(
+                                if (ready != null) {
+                                    Modifier.clickable(role = Role.Button) { onOpenDetails(ticketId) }
+                                } else Modifier,
+                            )
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                            .testTag("ticket_header_title"),
+                    ) {
                         Text(
                             text = ready?.summary?.number?.toString() ?: "Ticket",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
@@ -329,11 +370,20 @@ fun TicketScreen(
                 actions = {
                     if (ready != null) {
                         IconButton(
+                            onClick = { onOpenDetails(ticketId) },
+                            modifier = Modifier.testTag("ticket_details_button"),
+                        ) {
+                            Icon(
+                                Icons.Outlined.Info,
+                                contentDescription = "Ticket info",
+                            )
+                        }
+                        IconButton(
                             onClick = {
                                 scope.launch {
                                     when (val r = repository.setWatching(ticketId, !ready.watching)) {
                                         is ApiResult.Ok -> {
-                                            loadTicket(markRead = false)
+                                            loadTicket(markRead = false, forceRefresh = true)
                                             onShowMessage(if (ready.watching) "Stopped watching." else "Watching ticket.")
                                         }
                                         is ApiResult.Err -> onShowMessage(r.message)
@@ -421,6 +471,21 @@ fun TicketScreen(
                 val detail = st.detail
                 val attachmentMap = remember(detail.attachments) { detail.attachments.associateBy { it.id.value } }
                 val hasDraft = detail.messages.firstOrNull { it.draftState != null }
+                val timeline = remember(detail.messages, detail.events) {
+                    val combined = ArrayList<TimelineEntry>(detail.messages.size + detail.events.size)
+                    detail.messages.forEach { combined += TimelineEntry.MessageEntry(it) }
+                    detail.events.forEach { combined += TimelineEntry.EventEntry(it) }
+                    combined.sortBy { it.timestamp }
+                    combined
+                }
+                val ownerLabel = remember(detail.summary) {
+                    when {
+                        !detail.summary.assigneeName.isNullOrBlank() -> "Owner: ${detail.summary.assigneeName}"
+                        detail.summary.ownership == TicketOwnership.AGENT -> "Owner: ${detail.personaName} (AI)"
+                        detail.summary.ownership == TicketOwnership.UP_FOR_GRABS -> "Unclaimed"
+                        else -> "Owner: ${detail.summary.ownership.label}"
+                    }
+                }
 
                 Box(modifier = Modifier.fillMaxSize().padding(padding)) {
                     LazyColumn(
@@ -432,88 +497,81 @@ fun TicketScreen(
                         contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        // Compact Status + Ownership + Tags + Details strip
-                        item {
+                        // Compact Status + Ownership + Escalation + Tags strip (full width — Info moved to TopBar)
+                        item(contentType = "header_chips") {
                             val priorityBadge = priorityLabel(detail.summary.priority)
-                            Row(
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
-                                verticalAlignment = Alignment.Top,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                FlowRow(
-                                    modifier = Modifier.weight(1f),
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
+                                StatusBadge(
+                                    text = detail.summary.status.label,
+                                    tone = statusTone(detail.summary.status),
+                                    compact = true,
+                                    modifier = if (detail.access.manage) Modifier.clickable { showLabelsSheet = true } else Modifier,
+                                )
+                                StatusBadge(
+                                    text = ownerLabel,
+                                    icon = if (detail.summary.ownership == TicketOwnership.AGENT) Icons.Default.SmartToy else Icons.Default.Person,
+                                    tone = if (detail.summary.ownership == TicketOwnership.AGENT) Tone.FROST else if (detail.summary.ownership == TicketOwnership.UP_FOR_GRABS) Tone.NEUTRAL else Tone.INFO,
+                                    compact = true,
+                                    modifier = Modifier.clickable { showOwnership = true },
+                                )
+                                if (detail.summary.escalatedAt != null) {
                                     StatusBadge(
-                                        text = detail.summary.status.label,
-                                        tone = statusTone(detail.summary.status),
+                                        text = detail.summary.escalatedTo?.name?.let { "Escalated · $it" } ?: "Escalated",
+                                        icon = Icons.Default.NorthEast,
+                                        tone = Tone.FROST,
+                                        compact = true,
+                                        modifier = Modifier.clickable { showEscalate = true },
+                                    )
+                                }
+                                if (priorityBadge != null) {
+                                    StatusBadge(
+                                        text = priorityBadge.first,
+                                        tone = priorityBadge.second,
                                         compact = true,
                                         modifier = if (detail.access.manage) Modifier.clickable { showLabelsSheet = true } else Modifier,
                                     )
-                                    StatusBadge(
-                                        text = detail.summary.assigneeName ?: detail.summary.ownership.label,
-                                        tone = if (detail.summary.ownership.wire == "agent") Tone.FROST else Tone.INFO,
-                                        compact = true,
-                                        modifier = Modifier.clickable { showOwnership = true },
-                                    )
-                                    if (priorityBadge != null) {
-                                        StatusBadge(
-                                            text = priorityBadge.first,
-                                            tone = priorityBadge.second,
-                                            compact = true,
-                                            modifier = if (detail.access.manage) Modifier.clickable { showLabelsSheet = true } else Modifier,
-                                        )
-                                    }
-                                    if (!detail.summary.category.isNullOrBlank()) {
-                                        StatusBadge(
-                                            text = detail.summary.category.replace('_', ' '),
-                                            tone = Tone.NEUTRAL,
-                                            compact = true,
-                                            modifier = if (detail.access.manage) Modifier.clickable { showLabelsSheet = true } else Modifier,
-                                        )
-                                    }
-                                    detail.summary.tags.forEach { tag ->
-                                        StatusBadge(
-                                            text = "#$tag",
-                                            tone = Tone.NEUTRAL,
-                                            compact = true,
-                                            modifier = if (detail.access.manage) Modifier.clickable { showLabelsSheet = true } else Modifier,
-                                        )
-                                    }
-                                    if (detail.access.manage) {
-                                        StatusBadge(
-                                            text = if (detail.summary.tags.isEmpty()) "+ Tag" else "Edit",
-                                            tone = Tone.INFO,
-                                            icon = Icons.Default.LocalOffer,
-                                            compact = true,
-                                            modifier = Modifier
-                                                .clickable { showLabelsSheet = true }
-                                                .testTag("ticket_edit_labels_button"),
-                                        )
-                                    }
                                 }
-                                TextButton(
-                                    onClick = { onOpenDetails(ticketId) },
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(28.dp).testTag("ticket_details_button"),
-                                ) {
-                                    Text(
-                                        "Details >",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = MaterialTheme.colorScheme.primary,
+                                if (!detail.summary.category.isNullOrBlank()) {
+                                    StatusBadge(
+                                        text = detail.summary.category.replace('_', ' '),
+                                        tone = Tone.NEUTRAL,
+                                        compact = true,
+                                        modifier = if (detail.access.manage) Modifier.clickable { showLabelsSheet = true } else Modifier,
+                                    )
+                                }
+                                detail.summary.tags.forEach { tag ->
+                                    StatusBadge(
+                                        text = "#$tag",
+                                        tone = Tone.NEUTRAL,
+                                        compact = true,
+                                        modifier = if (detail.access.manage) Modifier.clickable { showLabelsSheet = true } else Modifier,
+                                    )
+                                }
+                                if (detail.access.manage) {
+                                    StatusBadge(
+                                        text = if (detail.summary.tags.isEmpty()) "+ Tag" else "Edit",
+                                        tone = Tone.INFO,
+                                        icon = Icons.Default.LocalOffer,
+                                        compact = true,
+                                        modifier = Modifier
+                                            .clickable { showLabelsSheet = true }
+                                            .testTag("ticket_edit_labels_button"),
                                     )
                                 }
                             }
                         }
 
                         if (detail.summary.unreachable) {
-                            item {
+                            item(contentType = "banner") {
                                 InfoBanner("The player may be unreachable on their current channel.", Tone.DANGER)
                             }
                         }
                         if (hasDraft != null) {
-                            item {
+                            item(contentType = "banner") {
                                 InfoBanner(
                                     title = "${detail.personaName} draft ready",
                                     text = "Review proposed reply and actions before sending.",
@@ -524,7 +582,7 @@ fun TicketScreen(
                             }
                         }
                         if (detail.summary.status == TicketStatus.RESOLVED) {
-                            item {
+                            item(contentType = "banner") {
                                 InfoBanner(
                                     title = "Resolved as ${detail.summary.resolution?.label ?: "Done"}",
                                     text = "Closing is separate. On a closed ticket, a new player reply starts a new ticket.",
@@ -534,13 +592,13 @@ fun TicketScreen(
                                 )
                             }
                             if (detail.access.manage) {
-                                item {
+                                item(contentType = "action") {
                                     PrimaryPillButton(
                                         text = "Reopen ticket",
                                         onClick = {
                                             scope.launch {
                                                 repository.updateTicket(ticketId, TicketUpdatePatch(status = TicketStatus.OPEN))
-                                                loadTicket(markRead = false)
+                                                loadTicket(markRead = false, forceRefresh = true)
                                             }
                                         },
                                         modifier = Modifier.fillMaxWidth(),
@@ -548,7 +606,7 @@ fun TicketScreen(
                                 }
                             }
                         } else if (detail.summary.status == TicketStatus.CLOSED) {
-                            item {
+                            item(contentType = "banner") {
                                 InfoBanner(
                                     title = "Closed",
                                     text = "This ticket is closed. A new message from the player starts a new ticket.",
@@ -557,21 +615,33 @@ fun TicketScreen(
                             }
                         }
 
-                        // Messages timeline
-                        items(detail.messages, key = { it.id.value }) { msg ->
-                            MessageBubble(
-                                msg = msg,
-                                personaName = detail.personaName,
-                                attachments = msg.attachmentIds.mapNotNull { attachmentMap[it.value] },
-                                onOpenAttachment = { att ->
-                                    if (att.contentType.startsWith("image/")) {
-                                        onOpenImage(ticketId, att.id.value, att.fileName)
-                                    } else {
-                                        onOpenLog(ticketId, att.id.value, att.fileName)
-                                    }
-                                },
-                                onLongOrMenu = { selectedMessage = msg },
-                            )
+                        // Unified chronological timeline: messages + lifecycle events
+                        items(
+                            items = timeline,
+                            key = { it.key },
+                            contentType = { entry ->
+                                when (entry) {
+                                    is TimelineEntry.EventEntry -> "event"
+                                    is TimelineEntry.MessageEntry -> if (entry.msg.authorKind == AuthorKind.SYSTEM) "system" else "message"
+                                }
+                            },
+                        ) { entry ->
+                            when (entry) {
+                                is TimelineEntry.EventEntry -> LifecycleEventRow(event = entry.event)
+                                is TimelineEntry.MessageEntry -> MessageBubble(
+                                    msg = entry.msg,
+                                    personaName = detail.personaName,
+                                    attachments = entry.msg.attachmentIds.mapNotNull { attachmentMap[it.value] },
+                                    onOpenAttachment = { att ->
+                                        if (att.contentType.startsWith("image/")) {
+                                            onOpenImage(ticketId, att.id.value, att.fileName)
+                                        } else {
+                                            onOpenLog(ticketId, att.id.value, att.fileName)
+                                        }
+                                    },
+                                    onLongOrMenu = { selectedMessage = entry.msg },
+                                )
+                            }
                         }
                     }
 
@@ -579,7 +649,7 @@ fun TicketScreen(
                         Surface(
                             onClick = {
                                 scope.launch {
-                                    val count = detail.messages.size
+                                    val count = timeline.size
                                     if (count > 0) listState.animateScrollToItem(count)
                                 }
                             },
@@ -828,6 +898,7 @@ fun TicketScreen(
             onDelete = { deletingMessage = selMsg },
             onFlag = { flaggingMessage = selMsg; flagNote = ""; flagKind = "wrong"; flagRetract = false },
             onSplit = { onOpenSplit(ticketId) },
+            onCopied = { onShowMessage("Message copied.") },
             onDismiss = { selectedMessage = null },
         )
     }
@@ -981,6 +1052,57 @@ fun TicketScreen(
 }
 
 @Composable
+private fun LifecycleEventRow(event: TicketEventItem) {
+    val kindLower = event.kind.lowercase()
+    val summaryLower = event.summary.lowercase()
+    val (label, icon, tone) = when {
+        kindLower.contains("hand") || summaryLower.contains("handed off") -> Triple("Handed off", Icons.Default.SwapHoriz, Tone.FROST)
+        kindLower.contains("intake") || summaryLower.contains("intake") -> Triple("Intake", Icons.Default.SmartToy, Tone.INFO)
+        kindLower.contains("human") || summaryLower.contains("human requested") -> Triple("Human requested", Icons.Default.Person, Tone.NOTE)
+        kindLower.contains("escalat") -> Triple("Escalated", Icons.Default.NorthEast, Tone.FROST)
+        kindLower.contains("claim") || kindLower.contains("assign") -> Triple("Ownership", Icons.Default.Person, Tone.INFO)
+        kindLower.contains("release") -> Triple("Released", Icons.Default.SwapHoriz, Tone.NEUTRAL)
+        kindLower.contains("pause") -> Triple("Frost paused", Icons.Default.PauseCircle, Tone.NOTE)
+        kindLower.contains("resolv") || kindLower.contains("close") -> Triple("Status", Icons.Default.CheckCircle, Tone.SUCCESS)
+        else -> Triple(event.kind.replace('_', ' ').replaceFirstChar { it.uppercase() }, Icons.Outlined.Info, Tone.NEUTRAL)
+    }
+    val (bg, fg) = com.example.ui.components.toneColors(tone)
+    val actorSuffix = event.actorName?.takeIf { it.isNotBlank() && !event.summary.contains(it, ignoreCase = true) }?.let { " · $it" }.orEmpty()
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Row(
+            modifier = Modifier
+                .widthIn(max = 560.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(bg.copy(alpha = 0.72f))
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(13.dp))
+            Text(
+                text = "$label: ${event.summary}$actorSuffix",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
+                color = fg,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Text(
+                text = MESSAGE_TIME_FMT.format(event.createdAt),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = fg.copy(alpha = 0.7f),
+            )
+        }
+    }
+}
+
+@Composable
 private fun MessageBubble(
     msg: TicketMessage,
     personaName: String,
@@ -989,14 +1111,14 @@ private fun MessageBubble(
     onLongOrMenu: () -> Unit,
 ) {
     val isRight = msg.authorKind == AuthorKind.STAFF || msg.authorKind == AuthorKind.AGENT
-    val timeFmt = remember { DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault()) }
+    val bubbleRadius = SupportTheme.config.bubbleRadiusDp.dp
 
     val (bg, fg) = when {
         msg.internal && msg.toAgent -> SupportTheme.colors.frostSurface to SupportTheme.colors.frostInk
         msg.internal -> SupportTheme.colors.noteSurface to SupportTheme.colors.noteInk
         msg.authorKind == AuthorKind.AGENT -> SupportTheme.colors.frostSurface to MaterialTheme.colorScheme.onBackground
-        msg.authorKind == AuthorKind.STAFF -> SupportTheme.colors.selectedSurface to MaterialTheme.colorScheme.onBackground
-        else -> SupportTheme.colors.surfaceAlt to MaterialTheme.colorScheme.onBackground
+        msg.authorKind == AuthorKind.STAFF -> SupportTheme.colors.outgoingBubble to MaterialTheme.colorScheme.onBackground
+        else -> SupportTheme.colors.incomingBubble to MaterialTheme.colorScheme.onBackground
     }
 
     val authorLabel = when {
@@ -1009,21 +1131,41 @@ private fun MessageBubble(
     }
 
     if (msg.authorKind == AuthorKind.SYSTEM) {
+        val lower = msg.content.lowercase()
+        val sysTag = when {
+            lower.startsWith("handed off") || lower.contains("passed to the team") -> "Handed off" to Tone.FROST
+            lower.contains("human requested") || lower.contains("asked for a human") -> "Human requested" to Tone.NOTE
+            lower.contains("intake") || lower.contains("thanks for contacting") -> "Intake" to Tone.INFO
+            lower.contains("claimed") -> "Claimed" to Tone.INFO
+            lower.contains("escalated") -> "Escalated" to Tone.FROST
+            lower.contains("resolved") || lower.contains("closed") -> "Status" to Tone.SUCCESS
+            else -> null
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 4.dp, vertical = 2.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+                .clip(RoundedCornerShape(10.dp))
+                .background(SupportTheme.colors.surfaceAlt.copy(alpha = 0.45f))
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (sysTag != null) {
+                    StatusBadge(text = sysTag.first, tone = sysTag.second, compact = true)
+                }
+                Text(
+                    text = "System · ${MESSAGE_TIME_FMT.format(msg.createdAt)}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    color = SupportTheme.colors.mutedInk.copy(alpha = 0.85f),
+                )
+            }
             SafeDiscordText(
                 content = msg.content,
                 color = SupportTheme.colors.mutedInk,
                 style = MaterialTheme.typography.bodySmall.copy(lineHeight = 17.sp),
-            )
-            Text(
-                text = timeFmt.format(msg.createdAt),
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = SupportTheme.colors.mutedInk.copy(alpha = 0.72f),
             )
         }
         return
@@ -1035,7 +1177,7 @@ private fun MessageBubble(
     ) {
         Surface(
             color = bg,
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(bubbleRadius),
             modifier = Modifier
                 .widthIn(max = 520.dp)
                 .fillMaxWidth(if (msg.internal) 1f else 0.86f)
@@ -1065,7 +1207,7 @@ private fun MessageBubble(
                         modifier = Modifier.weight(1f),
                     )
                     Text(
-                        timeFmt.format(msg.createdAt),
+                        MESSAGE_TIME_FMT.format(msg.createdAt),
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                         color = SupportTheme.colors.mutedInk,
                     )

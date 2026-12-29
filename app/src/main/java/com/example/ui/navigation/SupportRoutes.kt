@@ -48,6 +48,7 @@ object SupportRoutes {
     const val MY_STATUS = "me/status"
     const val NOTIFICATIONS = "me/notifications"
     const val ACCOUNT = "me/account"
+    const val THEME_EDITOR = "me/theme"
 
     fun ticket(id: String) = "ticket/${Uri.encode(id)}"
     fun ticketDetails(id: String) = "ticket/${Uri.encode(id)}/details"

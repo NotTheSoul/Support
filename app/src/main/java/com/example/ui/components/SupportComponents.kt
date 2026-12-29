@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.CloudOff
@@ -81,6 +80,9 @@ import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+
+private val MARKDOWN_TIME_FMT: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MMM d, HH:mm").withZone(ZoneId.systemDefault())
 
 enum class Tone { NEUTRAL, INFO, NOTE, FROST, SUCCESS, DANGER }
 
@@ -278,6 +280,8 @@ fun AvatarInitials(
     sizeDp: Int = 34,
 ) {
     val (bg, fg) = toneColors(tone)
+    val radiusPct = SupportTheme.config.avatarRadiusPercent.coerceIn(0, 50)
+    val cornerDp = (sizeDp * radiusPct / 100f).dp
     val initials = remember(name) {
         val parts = name.orEmpty().trim().split(Regex("""\s+""")).filter { it.isNotEmpty() }
         when {
@@ -289,7 +293,7 @@ fun AvatarInitials(
     Box(
         modifier = Modifier
             .size(sizeDp.dp)
-            .clip(CircleShape)
+            .clip(RoundedCornerShape(cornerDp))
             .background(bg),
         contentAlignment = Alignment.Center,
     ) {
@@ -297,7 +301,11 @@ fun AvatarInitials(
             initials,
             style = MaterialTheme.typography.labelSmall.copy(
                 fontWeight = FontWeight.Bold,
-                fontSize = if (sizeDp <= 32) 11.sp else 12.sp,
+                fontSize = when {
+                    sizeDp >= 52 -> 18.sp
+                    sizeDp <= 32 -> 11.sp
+                    else -> 12.sp
+                },
             ),
             color = fg,
         )
@@ -462,10 +470,11 @@ fun SkeletonTicketList(count: Int = 6, modifier: Modifier = Modifier) {
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val avatarCorner = (32f * SupportTheme.config.avatarRadiusPercent.coerceIn(0, 50) / 100f).dp
                 Box(
                     modifier = Modifier
                         .size(32.dp)
-                        .clip(CircleShape)
+                        .clip(RoundedCornerShape(avatarCorner))
                         .background(SupportTheme.colors.selectedSurface),
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -663,96 +672,94 @@ fun SafeDiscordText(
     val quoteBarColor = SupportTheme.colors.mutedInk.copy(alpha = 0.55f)
     val blocks = remember(content) { DiscordText.parseMarkdownBlocks(content) }
 
-    SelectionContainer {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            blocks.forEach { block ->
-                when (block) {
-                    is MarkdownBlock.CodeBlock -> {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(codeBg)
-                                .border(0.5.dp, SupportTheme.colors.divider, RoundedCornerShape(8.dp))
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                if (!block.language.isNullOrBlank()) {
-                                    Text(
-                                        text = block.language,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                        color = SupportTheme.colors.mutedInk,
-                                    )
-                                }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        blocks.forEach { block ->
+            when (block) {
+                is MarkdownBlock.CodeBlock -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(codeBg)
+                            .border(0.5.dp, SupportTheme.colors.divider, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            if (!block.language.isNullOrBlank()) {
                                 Text(
-                                    text = block.code,
-                                    style = style.copy(
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        fontSize = 12.sp,
-                                        lineHeight = 16.sp,
-                                    ),
-                                    color = color,
-                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    text = block.language,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    color = SupportTheme.colors.mutedInk,
                                 )
                             }
+                            Text(
+                                text = block.code,
+                                style = style.copy(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                ),
+                                color = color,
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            )
                         }
                     }
+                }
 
-                    is MarkdownBlock.Heading -> {
-                        val sizeSp = when (block.level) {
-                            1 -> style.fontSize * 1.18f
-                            2 -> style.fontSize * 1.10f
-                            else -> style.fontSize * 1.03f
-                        }
-                        val annotated = remember(block.spans, color, linkColor, codeBg) {
-                            buildMarkdownAnnotated(block.spans, color, linkColor, codeBg, uriHandler::openUri, onLinkClick)
-                        }
-                        Text(
-                            text = annotated,
-                            style = style.copy(fontSize = sizeSp, fontWeight = FontWeight.Bold),
-                        )
+                is MarkdownBlock.Heading -> {
+                    val sizeSp = when (block.level) {
+                        1 -> style.fontSize * 1.18f
+                        2 -> style.fontSize * 1.10f
+                        else -> style.fontSize * 1.03f
                     }
-
-                    is MarkdownBlock.Quote -> {
-                        val annotated = remember(block.spans, color, linkColor, codeBg) {
-                            buildMarkdownAnnotated(block.spans, color.copy(alpha = 0.88f), linkColor, codeBg, uriHandler::openUri, onLinkClick)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .drawBehind {
-                                    drawLine(
-                                        color = quoteBarColor,
-                                        start = Offset(2.dp.toPx(), 2.dp.toPx()),
-                                        end = Offset(2.dp.toPx(), size.height - 2.dp.toPx()),
-                                        strokeWidth = 2.5.dp.toPx(),
-                                    )
-                                }
-                                .padding(start = 10.dp, top = 1.dp, bottom = 1.dp),
-                        ) {
-                            Text(text = annotated, style = style)
-                        }
+                    val annotated = remember(block.spans, color, linkColor, codeBg) {
+                        buildMarkdownAnnotated(block.spans, color, linkColor, codeBg, uriHandler::openUri, onLinkClick)
                     }
+                    Text(
+                        text = annotated,
+                        style = style.copy(fontSize = sizeSp, fontWeight = FontWeight.Bold),
+                    )
+                }
 
-                    is MarkdownBlock.BulletItem -> {
-                        val annotated = remember(block.spans, color, linkColor, codeBg) {
-                            buildMarkdownAnnotated(block.spans, color, linkColor, codeBg, uriHandler::openUri, onLinkClick)
-                        }
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.Top,
-                        ) {
-                            Text("•", style = style.copy(fontWeight = FontWeight.Bold), color = color)
-                            Text(text = annotated, style = style, modifier = Modifier.weight(1f))
-                        }
+                is MarkdownBlock.Quote -> {
+                    val annotated = remember(block.spans, color, linkColor, codeBg) {
+                        buildMarkdownAnnotated(block.spans, color.copy(alpha = 0.88f), linkColor, codeBg, uriHandler::openUri, onLinkClick)
                     }
-
-                    is MarkdownBlock.Paragraph -> {
-                        val annotated = remember(block.spans, color, linkColor, codeBg) {
-                            buildMarkdownAnnotated(block.spans, color, linkColor, codeBg, uriHandler::openUri, onLinkClick)
-                        }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .drawBehind {
+                                drawLine(
+                                    color = quoteBarColor,
+                                    start = Offset(2.dp.toPx(), 2.dp.toPx()),
+                                    end = Offset(2.dp.toPx(), size.height - 2.dp.toPx()),
+                                    strokeWidth = 2.5.dp.toPx(),
+                                )
+                            }
+                            .padding(start = 10.dp, top = 1.dp, bottom = 1.dp),
+                    ) {
                         Text(text = annotated, style = style)
                     }
+                }
+
+                is MarkdownBlock.BulletItem -> {
+                    val annotated = remember(block.spans, color, linkColor, codeBg) {
+                        buildMarkdownAnnotated(block.spans, color, linkColor, codeBg, uriHandler::openUri, onLinkClick)
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Text("•", style = style.copy(fontWeight = FontWeight.Bold), color = color)
+                        Text(text = annotated, style = style, modifier = Modifier.weight(1f))
+                    }
+                }
+
+                is MarkdownBlock.Paragraph -> {
+                    val annotated = remember(block.spans, color, linkColor, codeBg) {
+                        buildMarkdownAnnotated(block.spans, color, linkColor, codeBg, uriHandler::openUri, onLinkClick)
+                    }
+                    Text(text = annotated, style = style)
                 }
             }
         }
@@ -767,7 +774,7 @@ private fun buildMarkdownAnnotated(
     openUri: (String) -> Unit,
     onLinkClick: ((String) -> Unit)?,
 ): AnnotatedString = buildAnnotatedString {
-    val timeFmt = DateTimeFormatter.ofPattern("MMM d, HH:mm").withZone(ZoneId.systemDefault())
+    val timeFmt = MARKDOWN_TIME_FMT
     for (span in spans) {
         when (span) {
             is MarkdownSpan.StyledText -> {

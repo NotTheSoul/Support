@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.CallMerge
 import androidx.compose.material.icons.filled.CallSplit
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Flag
@@ -625,8 +626,10 @@ fun MessageMenuSheet(
     onDelete: () -> Unit,
     onFlag: () -> Unit,
     onSplit: () -> Unit,
+    onCopied: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -638,6 +641,18 @@ fun MessageMenuSheet(
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Message actions", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                 IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Close") }
+            }
+            if (message.deletedAt == null && message.content.isNotBlank()) {
+                SettingsListRow(
+                    title = "Copy text",
+                    icon = Icons.Default.ContentCopy,
+                    tone = Tone.NEUTRAL,
+                    onClick = {
+                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(message.content))
+                        onDismiss()
+                        onCopied?.invoke()
+                    },
+                )
             }
             if (canEditOrDelete) {
                 SettingsListRow(title = "Edit message", icon = Icons.Default.Edit, tone = Tone.INFO, onClick = { onDismiss(); onEdit() })

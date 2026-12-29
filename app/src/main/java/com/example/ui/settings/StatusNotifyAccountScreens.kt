@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -82,15 +83,15 @@ fun MyStatusScreen(
     onShowMessage: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var status by remember { mutableStateOf<MyStatusInfo?>(null) }
+    var status by remember { mutableStateOf(repository.peekMyStatus()) }
     var publicName by remember { mutableStateOf("") }
-    var away by remember { mutableStateOf(false) }
+    var away by remember { mutableStateOf(status?.awayUntil != null) }
     var awayHours by remember { mutableStateOf("16") }
-    var awayNote by remember { mutableStateOf("") }
+    var awayNote by remember { mutableStateOf(status?.awayNote.orEmpty()) }
     var saving by remember { mutableStateOf(false) }
 
-    suspend fun load() {
-        val sr = repository.getMyStatus()
+    suspend fun load(forceRefresh: Boolean = false) {
+        val sr = repository.getMyStatus(forceRefresh = forceRefresh)
         if (sr is ApiResult.Ok) {
             status = sr.value
             away = sr.value.awayUntil != null
@@ -99,7 +100,7 @@ fun MyStatusScreen(
         val nr = repository.getMyPublicName()
         if (nr is ApiResult.Ok) publicName = nr.value.shownName
     }
-    LaunchedEffect(Unit) { load() }
+    LaunchedEffect(Unit) { load(forceRefresh = false) }
 
     val nameError = remember(publicName) {
         when (val result = PublicNameValidator.validate(publicName)) {
@@ -183,11 +184,11 @@ fun NotificationsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var prefs by remember { mutableStateOf<NotificationPreferences?>(null) }
+    var prefs by remember { mutableStateOf(repository.peekMyStatus()?.notify) }
     var saving by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        val r = repository.getMyStatus()
+        val r = repository.getMyStatus(forceRefresh = false)
         if (r is ApiResult.Ok) prefs = r.value.notify
     }
 
@@ -275,6 +276,7 @@ fun AccountScreen(
     environment: BackendEnvironment,
     appearanceMode: AppearanceMode,
     onSetAppearance: (AppearanceMode) -> Unit,
+    onOpenThemeEditor: () -> Unit,
     onSignOut: () -> Unit,
     onBack: () -> Unit,
     onShowMessage: (String) -> Unit,
@@ -316,6 +318,14 @@ fun AccountScreen(
                     )
                 }
             }
+            SettingsListRow(
+                title = "Customize full theme",
+                subtitle = "Colors, AMOLED black, avatars, bubble shape, text size",
+                icon = Icons.Default.Palette,
+                tone = Tone.FROST,
+                onClick = onOpenThemeEditor,
+                testTag = "account_customize_theme_row",
+            )
             SectionHeader("Connected clients")
             if (grants.isEmpty()) {
                 Text("No connected external clients.", style = MaterialTheme.typography.bodyMedium, color = SupportTheme.colors.mutedInk)

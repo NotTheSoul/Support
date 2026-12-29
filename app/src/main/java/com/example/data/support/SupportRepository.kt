@@ -141,25 +141,127 @@ sealed interface InvalidationSignal {
     data object Resync : InvalidationSignal
 }
 
+data class CacheEntry<T>(
+    val data: T,
+    val fetchedAtMs: Long,
+    @Volatile var dirty: Boolean = false,
+) {
+    fun isFresh(nowMs: Long, ttlMs: Long): Boolean = !dirty && (nowMs - fetchedAtMs) < ttlMs
+}
+
 /**
- * Epoch-gated real backend repository. Zero demo fixtures.
- * Every response validates [SessionEpoch] before updating caches or emitting to UI.
+ * Epoch-gated real backend repository with 5-minute stale-while-revalidate caching.
+ * Zero demo fixtures. Every response validates [SessionEpoch] before updating caches or emitting to UI.
  */
 class SupportRepository(
     private val clients: NetworkClients,
     private val auth: AuthStateMachine,
     private val apiProvider: (BackendEnvironment) -> PolyfrostApiService,
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) {
+    companion object {
+        const val CACHE_TTL_MS: Long = 5L * 60L * 1000L // 5 minutes
+    }
+
     private val _invalidations = MutableSharedFlow<InvalidationSignal>(extraBufferCapacity = 64)
     val invalidations: SharedFlow<InvalidationSignal> = _invalidations.asSharedFlow()
 
     // Drafts strictly separated by (environment, account, ticketId, audience)
     private val drafts = ConcurrentHashMap<String, StagedDraft>()
-    private val ticketDetailCache = ConcurrentHashMap<String, TicketDetail>()
+
+    // 5-minute SWR caches strictly scoped by (environment, sessionEpoch)
+    private val ticketListCache = ConcurrentHashMap<String, CacheEntry<SupportJsonParsers.TicketPage>>()
+    private val ticketDetailCache = ConcurrentHashMap<String, CacheEntry<TicketDetail>>()
+    private val feedCache = ConcurrentHashMap<String, CacheEntry<List<FeedEntry>>>()
+    private val myStatusCache = ConcurrentHashMap<String, CacheEntry<MyStatusInfo>>()
+    private val staffRosterCache = ConcurrentHashMap<String, CacheEntry<List<StaffRef>>>()
+    private val macrosCache = ConcurrentHashMap<String, CacheEntry<List<MacroInfo>>>()
+    private val incidentsCache = ConcurrentHashMap<String, CacheEntry<List<IncidentInfo>>>()
+
+    private fun sessionScopeKey(): String =
+        "${auth.currentEnvironment().id}|${auth.currentEpoch().value}"
+
+    private fun ticketListCacheKey(filter: TicketFilter): String {
+        val canonical = buildQueueQuery(filter, null)
+            .toSortedMap()
+            .entries
+            .joinToString("&") { "${it.key}=${it.value}" }
+        return "${sessionScopeKey()}|$canonical"
+    }
+
+    private fun ticketDetailCacheKey(id: TicketId): String =
+        "${sessionScopeKey()}|${id.value}"
+
+    private fun incidentsCacheKey(status: String?): String =
+        "${sessionScopeKey()}|${status.orEmpty().ifBlank { "all" }}"
+
+    private fun markAllTicketListsDirty() {
+        val prefix = "${sessionScopeKey()}|"
+        ticketListCache.forEach { (k, v) -> if (k.startsWith(prefix)) v.dirty = true }
+    }
+
+    private fun markTicketDirty(ticketId: TicketId) {
+        ticketDetailCache[ticketDetailCacheKey(ticketId)]?.dirty = true
+        markAllTicketListsDirty()
+        feedCache[sessionScopeKey()]?.dirty = true
+    }
+
+    private fun markFeedAndListsDirty() {
+        markAllTicketListsDirty()
+        feedCache[sessionScopeKey()]?.dirty = true
+    }
+
+    fun peekTicketList(filter: TicketFilter): SupportJsonParsers.TicketPage? =
+        ticketListCache[ticketListCacheKey(filter)]?.data
+
+    fun isTicketListFresh(filter: TicketFilter): Boolean =
+        ticketListCache[ticketListCacheKey(filter)]?.isFresh(clockMs(), CACHE_TTL_MS) == true
+
+    fun peekTicket(id: TicketId): TicketDetail? =
+        ticketDetailCache[ticketDetailCacheKey(id)]?.data
+
+    fun isTicketFresh(id: TicketId): Boolean =
+        ticketDetailCache[ticketDetailCacheKey(id)]?.isFresh(clockMs(), CACHE_TTL_MS) == true
+
+    fun peekFeed(): List<FeedEntry>? =
+        feedCache[sessionScopeKey()]?.data
+
+    fun isFeedFresh(): Boolean =
+        feedCache[sessionScopeKey()]?.isFresh(clockMs(), CACHE_TTL_MS) == true
+
+    fun peekMyStatus(): MyStatusInfo? =
+        myStatusCache[sessionScopeKey()]?.data
+
+    fun isMyStatusFresh(): Boolean =
+        myStatusCache[sessionScopeKey()]?.isFresh(clockMs(), CACHE_TTL_MS) == true
+
+    fun peekStaffRoster(): List<StaffRef>? =
+        staffRosterCache[sessionScopeKey()]?.data
+
+    fun isStaffRosterFresh(): Boolean =
+        staffRosterCache[sessionScopeKey()]?.isFresh(clockMs(), CACHE_TTL_MS) == true
+
+    fun peekMacros(): List<MacroInfo>? =
+        macrosCache[sessionScopeKey()]?.data
+
+    fun isMacrosFresh(): Boolean =
+        macrosCache[sessionScopeKey()]?.isFresh(clockMs(), CACHE_TTL_MS) == true
+
+    fun peekIncidents(status: String? = null): List<IncidentInfo>? =
+        incidentsCache[incidentsCacheKey(status)]?.data
+
+    fun isIncidentsFresh(status: String? = null): Boolean =
+        incidentsCache[incidentsCacheKey(status)]?.isFresh(clockMs(), CACHE_TTL_MS) == true
 
     fun clearSessionCaches() {
         drafts.clear()
+        ticketListCache.clear()
         ticketDetailCache.clear()
+        feedCache.clear()
+        myStatusCache.clear()
+        staffRosterCache.clear()
+        macrosCache.clear()
+        incidentsCache.clear()
     }
 
     fun draftKey(ticketId: TicketId, audience: ComposerAudience): String {
@@ -184,10 +286,24 @@ class SupportRepository(
     }
 
     fun emitInvalidation(signal: InvalidationSignal) {
-        if (signal is InvalidationSignal.TicketRemoved) {
-            val suffix = "|${signal.ticketId.value}|"
-            drafts.keys.filter { it.contains(suffix) }.forEach { drafts.remove(it) }
-            ticketDetailCache.remove(signal.ticketId.value)
+        when (signal) {
+            is InvalidationSignal.TicketRemoved -> {
+                val suffix = "|${signal.ticketId.value}|"
+                drafts.keys.filter { it.contains(suffix) }.forEach { drafts.remove(it) }
+                ticketDetailCache.keys.filter { it.endsWith("|${signal.ticketId.value}") }.forEach { ticketDetailCache.remove(it) }
+                markFeedAndListsDirty()
+            }
+            is InvalidationSignal.TicketChanged -> markTicketDirty(signal.ticketId)
+            InvalidationSignal.QueuesAndFeed -> markFeedAndListsDirty()
+            InvalidationSignal.LinkApprovals -> feedCache[sessionScopeKey()]?.dirty = true
+            InvalidationSignal.Resync -> {
+                ticketListCache.values.forEach { it.dirty = true }
+                ticketDetailCache.values.forEach { it.dirty = true }
+                feedCache.values.forEach { it.dirty = true }
+                myStatusCache.values.forEach { it.dirty = true }
+                incidentsCache.values.forEach { it.dirty = true }
+            }
+            else -> Unit
         }
         _invalidations.tryEmit(signal)
     }
@@ -233,37 +349,69 @@ class SupportRepository(
         cursor?.takeIf { it.isNotBlank() }?.let { put("cursor", it) }
     }
 
-    suspend fun listTickets(filter: TicketFilter, cursor: String? = null): ApiResult<SupportJsonParsers.TicketPage> =
-        execute { api ->
+    suspend fun listTickets(
+        filter: TicketFilter,
+        cursor: String? = null,
+        forceRefresh: Boolean = false,
+    ): ApiResult<SupportJsonParsers.TicketPage> {
+        val isFirstPage = cursor.isNullOrBlank()
+        val cacheKey = ticketListCacheKey(filter)
+        if (isFirstPage && !forceRefresh) {
+            ticketListCache[cacheKey]?.takeIf { it.isFresh(clockMs(), CACHE_TTL_MS) }?.let {
+                return ApiResult.Ok(it.data)
+            }
+        }
+        return execute { api ->
             when (val r = safeApiCall { api.listTickets(buildQueueQuery(filter, cursor)) }) {
                 is ApiResult.Ok -> runCatching {
-                    ApiResult.Ok(SupportJsonParsers.parseTicketPage(r.value?.string().orEmpty()))
+                    val page = SupportJsonParsers.parseTicketPage(r.value?.string().orEmpty())
+                    if (isFirstPage) {
+                        ticketListCache[cacheKey] = CacheEntry(page, clockMs())
+                    }
+                    ApiResult.Ok(page)
                 }.getOrElse { ApiResult.Err(0, ApiErrorKind.MALFORMED, null, "Malformed ticket page.") }
                 is ApiResult.Err -> r
             }
         }
+    }
 
-    suspend fun getTicket(id: TicketId, markRead: Boolean = true): ApiResult<TicketDetail> =
-        execute { api ->
+    suspend fun getTicket(
+        id: TicketId,
+        markRead: Boolean = true,
+        forceRefresh: Boolean = false,
+    ): ApiResult<TicketDetail> {
+        val cacheKey = ticketDetailCacheKey(id)
+        if (!forceRefresh) {
+            ticketDetailCache[cacheKey]?.takeIf { it.isFresh(clockMs(), CACHE_TTL_MS) }?.let { cached ->
+                if (!markRead || !cached.data.summary.unread) {
+                    return ApiResult.Ok(cached.data)
+                }
+            }
+        }
+        return execute { api ->
             when (val r = safeApiCall { api.getTicket(id.value, if (!markRead) false else null) }) {
                 is ApiResult.Ok -> runCatching {
                     val detail = SupportJsonParsers.parseTicketDetail(r.value?.string().orEmpty())
-                    ticketDetailCache[id.value] = detail
+                    ticketDetailCache[cacheKey] = CacheEntry(detail, clockMs())
                     ApiResult.Ok(detail)
                 }.getOrElse { ApiResult.Err(0, ApiErrorKind.MALFORMED, null, "Malformed ticket detail.") }
                 is ApiResult.Err -> {
                     if (r.kind == ApiErrorKind.NOT_FOUND || r.kind == ApiErrorKind.FORBIDDEN) {
-                        ticketDetailCache.remove(id.value)
+                        ticketDetailCache.remove(cacheKey)
                     }
                     r
                 }
             }
         }
+    }
 
     suspend fun updateTicket(id: TicketId, patch: TicketUpdatePatch): ApiResult<Unit> =
         execute { api ->
             when (val r = safeApiCall { api.updateTicket(id.value, patch.toJsonMap()) }) {
-                is ApiResult.Ok -> ApiResult.Ok(Unit)
+                is ApiResult.Ok -> {
+                    markTicketDirty(id)
+                    ApiResult.Ok(Unit)
+                }
                 is ApiResult.Err -> r
             }
         }
@@ -296,6 +444,7 @@ class SupportRepository(
                 val parsed = runCatching { JSONObject(raw) }.getOrNull()
                 val msg = parsed?.optJSONObject("message")?.let { SupportJsonParsers.parseMessage(it) }
                 val claimed = parsed?.optBoolean("claimed", false) ?: false
+                markTicketDirty(ticketId)
                 ApiResult.Ok(PostedMessageResult(msg, claimed))
             }
             is ApiResult.Err -> r
@@ -305,7 +454,7 @@ class SupportRepository(
     suspend fun editMessage(ticketId: TicketId, messageId: MessageId, content: String): ApiResult<Unit> =
         execute { api ->
             when (val r = safeApiCall { api.editMessage(ticketId.value, messageId.value, mapOf("content" to content)) }) {
-                is ApiResult.Ok -> ApiResult.Ok(Unit)
+                is ApiResult.Ok -> { markTicketDirty(ticketId); ApiResult.Ok(Unit) }
                 is ApiResult.Err -> r
             }
         }
@@ -313,28 +462,28 @@ class SupportRepository(
     suspend fun deleteMessage(ticketId: TicketId, messageId: MessageId): ApiResult<Unit> =
         execute { api ->
             when (val r = safeApiCall { api.deleteMessage(ticketId.value, messageId.value) }) {
-                is ApiResult.Ok -> ApiResult.Ok(Unit)
+                is ApiResult.Ok -> { markTicketDirty(ticketId); ApiResult.Ok(Unit) }
                 is ApiResult.Err -> r
             }
         }
 
     suspend fun claimTicket(ticketId: TicketId): ApiResult<Unit> = execute { api ->
         when (val r = safeApiCall { api.claimTicket(ticketId.value) }) {
-            is ApiResult.Ok -> ApiResult.Ok(Unit)
+            is ApiResult.Ok -> { markTicketDirty(ticketId); ApiResult.Ok(Unit) }
             is ApiResult.Err -> r
         }
     }
 
     suspend fun releaseTicket(ticketId: TicketId): ApiResult<Unit> = execute { api ->
         when (val r = safeApiCall { api.releaseTicket(ticketId.value) }) {
-            is ApiResult.Ok -> ApiResult.Ok(Unit)
+            is ApiResult.Ok -> { markTicketDirty(ticketId); ApiResult.Ok(Unit) }
             is ApiResult.Err -> r
         }
     }
 
     suspend fun takeOverTicket(ticketId: TicketId): ApiResult<Unit> = execute { api ->
         when (val r = safeApiCall { api.takeOverTicket(ticketId.value) }) {
-            is ApiResult.Ok -> ApiResult.Ok(Unit)
+            is ApiResult.Ok -> { markTicketDirty(ticketId); ApiResult.Ok(Unit) }
             is ApiResult.Err -> r
         }
     }
@@ -342,7 +491,7 @@ class SupportRepository(
     suspend fun handBackTicket(ticketId: TicketId, whisper: String?): ApiResult<Unit> = execute { api ->
         val body = if (whisper.isNullOrBlank()) emptyMap() else mapOf("whisper" to whisper)
         when (val r = safeApiCall { api.handBackTicket(ticketId.value, body) }) {
-            is ApiResult.Ok -> ApiResult.Ok(Unit)
+            is ApiResult.Ok -> { markTicketDirty(ticketId); ApiResult.Ok(Unit) }
             is ApiResult.Err -> r
         }
     }
@@ -597,19 +746,41 @@ class SupportRepository(
     }
 
     // --- Feed, Status, Public Name, Roster ---
-    suspend fun getFeed(): ApiResult<List<FeedEntry>> = execute { api ->
-        when (val r = safeApiCall { api.getFeed() }) {
-            is ApiResult.Ok -> runCatching { ApiResult.Ok(SupportJsonParsers.parseFeed(r.value?.string().orEmpty())) }
-                .getOrElse { ApiResult.Err(0, ApiErrorKind.MALFORMED, null, "Malformed feed response.") }
-            is ApiResult.Err -> r
+    suspend fun getFeed(forceRefresh: Boolean = false): ApiResult<List<FeedEntry>> {
+        val key = sessionScopeKey()
+        if (!forceRefresh) {
+            feedCache[key]?.takeIf { it.isFresh(clockMs(), CACHE_TTL_MS) }?.let {
+                return ApiResult.Ok(it.data)
+            }
+        }
+        return execute { api ->
+            when (val r = safeApiCall { api.getFeed() }) {
+                is ApiResult.Ok -> runCatching {
+                    val parsed = SupportJsonParsers.parseFeed(r.value?.string().orEmpty())
+                    feedCache[key] = CacheEntry(parsed, clockMs())
+                    ApiResult.Ok(parsed)
+                }.getOrElse { ApiResult.Err(0, ApiErrorKind.MALFORMED, null, "Malformed feed response.") }
+                is ApiResult.Err -> r
+            }
         }
     }
 
-    suspend fun getMyStatus(): ApiResult<MyStatusInfo> = execute { api ->
-        when (val r = safeApiCall { api.getMyStatus() }) {
-            is ApiResult.Ok -> runCatching { ApiResult.Ok(SupportJsonParsers.parseMyStatus(r.value?.string().orEmpty())) }
-                .getOrElse { ApiResult.Err(0, ApiErrorKind.MALFORMED, null, "Malformed status response.") }
-            is ApiResult.Err -> r
+    suspend fun getMyStatus(forceRefresh: Boolean = false): ApiResult<MyStatusInfo> {
+        val key = sessionScopeKey()
+        if (!forceRefresh) {
+            myStatusCache[key]?.takeIf { it.isFresh(clockMs(), CACHE_TTL_MS) }?.let {
+                return ApiResult.Ok(it.data)
+            }
+        }
+        return execute { api ->
+            when (val r = safeApiCall { api.getMyStatus() }) {
+                is ApiResult.Ok -> runCatching {
+                    val parsed = SupportJsonParsers.parseMyStatus(r.value?.string().orEmpty())
+                    myStatusCache[key] = CacheEntry(parsed, clockMs())
+                    ApiResult.Ok(parsed)
+                }.getOrElse { ApiResult.Err(0, ApiErrorKind.MALFORMED, null, "Malformed status response.") }
+                is ApiResult.Err -> r
+            }
         }
     }
 
@@ -645,7 +816,10 @@ class SupportRepository(
             )
         }
         when (val r = safeApiCall { api.putMyStatus(body) }) {
-            is ApiResult.Ok -> ApiResult.Ok(Unit)
+            is ApiResult.Ok -> {
+                myStatusCache[sessionScopeKey()]?.dirty = true
+                ApiResult.Ok(Unit)
+            }
             is ApiResult.Err -> r
         }
     }
@@ -666,11 +840,22 @@ class SupportRepository(
         }
     }
 
-    suspend fun getStaffRoster(): ApiResult<List<StaffRef>> = execute { api ->
-        when (val r = safeApiCall { api.getStaffRoster() }) {
-            is ApiResult.Ok -> runCatching { ApiResult.Ok(SupportJsonParsers.parseStaffRoster(r.value?.string().orEmpty())) }
-                .getOrElse { ApiResult.Err(0, ApiErrorKind.MALFORMED, null, "Malformed staff roster.") }
-            is ApiResult.Err -> r
+    suspend fun getStaffRoster(forceRefresh: Boolean = false): ApiResult<List<StaffRef>> {
+        val key = sessionScopeKey()
+        if (!forceRefresh) {
+            staffRosterCache[key]?.takeIf { it.isFresh(clockMs(), CACHE_TTL_MS) }?.let {
+                return ApiResult.Ok(it.data)
+            }
+        }
+        return execute { api ->
+            when (val r = safeApiCall { api.getStaffRoster() }) {
+                is ApiResult.Ok -> runCatching {
+                    val parsed = SupportJsonParsers.parseStaffRoster(r.value?.string().orEmpty())
+                    staffRosterCache[key] = CacheEntry(parsed, clockMs())
+                    ApiResult.Ok(parsed)
+                }.getOrElse { ApiResult.Err(0, ApiErrorKind.MALFORMED, null, "Malformed staff roster.") }
+                is ApiResult.Err -> r
+            }
         }
     }
 
@@ -735,11 +920,22 @@ class SupportRepository(
     }
 
     // --- Incidents, Crashes, Issues, Builds ---
-    suspend fun listIncidents(status: String? = null): ApiResult<List<IncidentInfo>> = execute { api ->
-        when (val r = safeApiCall { api.listIncidents(status) }) {
-            is ApiResult.Ok -> runCatching { ApiResult.Ok(SupportJsonParsers.parseIncidents(r.value?.string().orEmpty())) }
-                .getOrElse { ApiResult.Err(0, ApiErrorKind.MALFORMED, null, "Malformed incidents.") }
-            is ApiResult.Err -> r
+    suspend fun listIncidents(status: String? = null, forceRefresh: Boolean = false): ApiResult<List<IncidentInfo>> {
+        val key = incidentsCacheKey(status)
+        if (!forceRefresh) {
+            incidentsCache[key]?.takeIf { it.isFresh(clockMs(), CACHE_TTL_MS) }?.let {
+                return ApiResult.Ok(it.data)
+            }
+        }
+        return execute { api ->
+            when (val r = safeApiCall { api.listIncidents(status) }) {
+                is ApiResult.Ok -> runCatching {
+                    val parsed = SupportJsonParsers.parseIncidents(r.value?.string().orEmpty())
+                    incidentsCache[key] = CacheEntry(parsed, clockMs())
+                    ApiResult.Ok(parsed)
+                }.getOrElse { ApiResult.Err(0, ApiErrorKind.MALFORMED, null, "Malformed incidents.") }
+                is ApiResult.Err -> r
+            }
         }
     }
 
@@ -972,11 +1168,22 @@ class SupportRepository(
     }
 
     // --- Macros, Rules, Stats ---
-    suspend fun listMacros(): ApiResult<List<MacroInfo>> = execute { api ->
-        when (val r = safeApiCall { api.listMacros(emptyMap()) }) {
-            is ApiResult.Ok -> runCatching { ApiResult.Ok(SupportJsonParsers.parseMacros(r.value?.string().orEmpty())) }
-                .getOrElse { ApiResult.Err(0, ApiErrorKind.MALFORMED, null, "Malformed macros.") }
-            is ApiResult.Err -> r
+    suspend fun listMacros(forceRefresh: Boolean = false): ApiResult<List<MacroInfo>> {
+        val key = sessionScopeKey()
+        if (!forceRefresh) {
+            macrosCache[key]?.takeIf { it.isFresh(clockMs(), CACHE_TTL_MS) }?.let {
+                return ApiResult.Ok(it.data)
+            }
+        }
+        return execute { api ->
+            when (val r = safeApiCall { api.listMacros(emptyMap()) }) {
+                is ApiResult.Ok -> runCatching {
+                    val parsed = SupportJsonParsers.parseMacros(r.value?.string().orEmpty())
+                    macrosCache[key] = CacheEntry(parsed, clockMs())
+                    ApiResult.Ok(parsed)
+                }.getOrElse { ApiResult.Err(0, ApiErrorKind.MALFORMED, null, "Malformed macros.") }
+                is ApiResult.Err -> r
+            }
         }
     }
 

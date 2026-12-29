@@ -234,4 +234,32 @@ class PolyfrostContractTests {
         assertTrue(MicrosoftAuthClient.mapXboxError(2148916233L).contains("minecraft.net"))
         assertTrue(MicrosoftAuthClient.mapXboxError(2148916227L).contains("banned"))
     }
+
+    @Test
+    fun discordText_memoizesParsedMarkdownAndClearsCache() {
+        DiscordText.clearMarkdownCache()
+        val input = "**Hello** `world` from Polyfrost"
+        val first = DiscordText.parseMarkdownBlocks(input)
+        val second = DiscordText.parseMarkdownBlocks(input)
+        assertTrue("Expected cached list instance to be reused", first === second)
+
+        DiscordText.clearMarkdownCache()
+        val third = DiscordText.parseMarkdownBlocks(input)
+        assertEquals(first, third)
+        assertFalse("Expected fresh parse after clearMarkdownCache", first === third)
+    }
+
+    @Test
+    fun cacheEntry_honorsFiveMinuteTtlAndDirtyFlag() {
+        val ttl = com.example.data.support.SupportRepository.CACHE_TTL_MS
+        assertEquals(5L * 60L * 1000L, ttl)
+
+        val entry = com.example.data.support.CacheEntry(data = "ok", fetchedAtMs = 1_000L)
+        assertTrue(entry.isFresh(nowMs = 1_000L, ttlMs = ttl))
+        assertTrue(entry.isFresh(nowMs = 1_000L + ttl - 1L, ttlMs = ttl))
+        assertFalse(entry.isFresh(nowMs = 1_000L + ttl, ttlMs = ttl))
+
+        entry.dirty = true
+        assertFalse(entry.isFresh(nowMs = 1_000L, ttlMs = ttl))
+    }
 }

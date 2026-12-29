@@ -61,34 +61,39 @@ fun FeedScreen(
     onOpenIssue: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var items by remember { mutableStateOf<List<FeedEntry>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
+    val cachedFeed = remember { repository.peekFeed() }
+    var items by remember { mutableStateOf(cachedFeed.orEmpty()) }
+    var loading by remember { mutableStateOf(cachedFeed == null) }
     var refreshing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    suspend fun load(isRefresh: Boolean = false) {
-        if (isRefresh) refreshing = true else loading = true
+    suspend fun load(isRefresh: Boolean = false, forceRefresh: Boolean = false) {
+        if (isRefresh) {
+            refreshing = true
+        } else if (items.isEmpty()) {
+            loading = true
+        }
         error = null
-        when (val r = repository.getFeed()) {
+        when (val r = repository.getFeed(forceRefresh = forceRefresh)) {
             is ApiResult.Ok -> items = r.value
-            is ApiResult.Err -> error = r.message
+            is ApiResult.Err -> if (items.isEmpty()) error = r.message
         }
         loading = false
         refreshing = false
     }
 
-    LaunchedEffect(Unit) { load() }
+    LaunchedEffect(Unit) { load(forceRefresh = false) }
     LaunchedEffect(Unit) {
         repository.invalidations.collect { sig ->
             if (sig is InvalidationSignal.QueuesAndFeed || sig is InvalidationSignal.Resync || sig is InvalidationSignal.LinkApprovals) {
-                load(isRefresh = true)
+                load(isRefresh = true, forceRefresh = true)
             }
         }
     }
 
     val overdue = remember(items) { items.filter { it.overdue } }
     val recent = remember(items) { items.filterNot { it.overdue } }
-    val now = Instant.now()
+    val now = remember(items) { Instant.now() }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -110,7 +115,7 @@ fun FeedScreen(
     ) { padding ->
         PullToRefreshBox(
             isRefreshing = refreshing,
-            onRefresh = { scope.launch { load(isRefresh = true) } },
+            onRefresh = { scope.launch { load(isRefresh = true, forceRefresh = true) } },
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
@@ -119,7 +124,7 @@ fun FeedScreen(
                 loading && items.isEmpty() -> SkeletonTicketList(count = 6)
                 error != null && items.isEmpty() -> ErrorInlineCard(
                     message = error!!,
-                    onRetry = { scope.launch { load() } },
+                    onRetry = { scope.launch { load(forceRefresh = true) } },
                     modifier = Modifier.padding(16.dp),
                 )
                 items.isEmpty() -> EmptyOrErrorPane(
@@ -127,7 +132,7 @@ fun FeedScreen(
                     subtitle = "No overdue handoffs, mentions, approvals, or alerts right now.",
                     icon = Icons.Default.Notifications,
                     primaryLabel = "Refresh",
-                    onPrimary = { scope.launch { load() } },
+                    onPrimary = { scope.launch { load(forceRefresh = true) } },
                 )
                 else -> LazyColumn(
                     modifier = Modifier
@@ -138,14 +143,14 @@ fun FeedScreen(
                     verticalArrangement = Arrangement.spacedBy(0.dp),
                 ) {
                     if (overdue.isNotEmpty()) {
-                        item { SectionHeader("Overdue") }
-                        items(overdue, key = { it.key }) { entry ->
+                        item(contentType = "section_header") { SectionHeader("Overdue") }
+                        items(overdue, key = { it.key }, contentType = { "feed_row" }) { entry ->
                             FeedRow(entry = entry, now = now, onOpenTicket, onOpenApproval, onOpenIncident, onOpenIssue)
                         }
                     }
                     if (recent.isNotEmpty()) {
-                        item { SectionHeader("Recent") }
-                        items(recent, key = { it.key }) { entry ->
+                        item(contentType = "section_header") { SectionHeader("Recent") }
+                        items(recent, key = { it.key }, contentType = { "feed_row" }) { entry ->
                             FeedRow(entry = entry, now = now, onOpenTicket, onOpenApproval, onOpenIncident, onOpenIssue)
                         }
                     }

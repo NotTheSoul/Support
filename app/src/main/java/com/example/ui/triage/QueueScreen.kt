@@ -107,10 +107,11 @@ fun QueueScreen(
     }
 
     var searchDraft by remember(activeFilter.query) { mutableStateOf(activeFilter.query) }
-    var tickets by remember { mutableStateOf<List<TicketSummary>>(emptyList()) }
-    var nextCursor by remember { mutableStateOf<String?>(null) }
-    var incidentHidden by remember { mutableStateOf(0) }
-    var loading by remember { mutableStateOf(true) }
+    val initialPage = remember(activeFilter) { repository.peekTicketList(activeFilter) }
+    var tickets by remember { mutableStateOf(initialPage?.items.orEmpty()) }
+    var nextCursor by remember { mutableStateOf(initialPage?.nextCursor) }
+    var incidentHidden by remember { mutableStateOf(initialPage?.incidentHidden ?: 0) }
+    var loading by remember { mutableStateOf(initialPage == null) }
     var loadingMore by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -125,18 +126,28 @@ fun QueueScreen(
         reset: Boolean,
         isRefresh: Boolean = false,
         showIndicator: Boolean = true,
+        forceRefresh: Boolean = false,
     ) {
         if (reset) {
+            val cached = repository.peekTicketList(targetFilter)
+            if (cached != null && !isRefresh) {
+                tickets = cached.items
+                nextCursor = cached.nextCursor
+                incidentHidden = cached.incidentHidden
+                loading = false
+            }
             if (isRefresh) {
                 if (showIndicator) refreshing = true
-            } else loading = true
+            } else if (cached == null) {
+                loading = true
+            }
             error = null
         } else {
             if (loadingMore || nextCursor == null) return
             loadingMore = true
         }
         val cursorArg = if (reset) null else nextCursor
-        when (val res = repository.listTickets(targetFilter, cursorArg)) {
+        when (val res = repository.listTickets(targetFilter, cursorArg, forceRefresh = forceRefresh)) {
             is ApiResult.Ok -> {
                 if (reset) {
                     tickets = res.value.items
@@ -149,7 +160,7 @@ fun QueueScreen(
                 incidentHidden = res.value.incidentHidden
             }
             is ApiResult.Err -> {
-                if (reset) error = res.message else onShowMessage(res.message)
+                if (reset && tickets.isEmpty()) error = res.message else onShowMessage(res.message)
             }
         }
         loading = false
@@ -158,7 +169,7 @@ fun QueueScreen(
     }
 
     LaunchedEffect(activeFilter) {
-        loadPage(activeFilter, reset = true)
+        loadPage(activeFilter, reset = true, forceRefresh = false)
     }
 
     // 250ms search debounce
@@ -177,7 +188,7 @@ fun QueueScreen(
                     if (labelsTarget?.id == sig.ticketId) labelsTarget = null
                 }
                 is InvalidationSignal.QueuesAndFeed, InvalidationSignal.Resync -> {
-                    loadPage(activeFilter, reset = true, isRefresh = true, showIndicator = false)
+                    loadPage(activeFilter, reset = true, isRefresh = true, showIndicator = false, forceRefresh = true)
                 }
                 else -> Unit
             }
@@ -413,15 +424,15 @@ fun QueueScreen(
 
             PullToRefreshBox(
                 isRefreshing = refreshing,
-                onRefresh = { scope.launch { loadPage(activeFilter, reset = true, isRefresh = true) } },
+                onRefresh = { scope.launch { loadPage(activeFilter, reset = true, isRefresh = true, forceRefresh = true) } },
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             ) {
-                val now = Instant.now()
+                val now = remember(tickets) { Instant.now() }
                 when {
                     loading && tickets.isEmpty() -> SkeletonTicketList(count = 8)
                     error != null && tickets.isEmpty() -> ErrorInlineCard(
                         message = error!!,
-                        onRetry = { scope.launch { loadPage(activeFilter, reset = true) } },
+                        onRetry = { scope.launch { loadPage(activeFilter, reset = true, forceRefresh = true) } },
                         modifier = Modifier.padding(12.dp),
                     )
                     tickets.isEmpty() -> EmptyOrErrorPane(
@@ -437,7 +448,7 @@ fun QueueScreen(
                                 searchDraft = ""
                                 onFilterChange(TicketFilter(view = activeFilter.view))
                             } else {
-                                scope.launch { loadPage(activeFilter, reset = true) }
+                                scope.launch { loadPage(activeFilter, reset = true, forceRefresh = true) }
                             }
                         },
                         secondaryLabel = if (activeFilter.activeCount > 0) "Edit search" else null,
@@ -447,7 +458,11 @@ fun QueueScreen(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = 12.dp),
                     ) {
-                        items(tickets, key = { it.id.value }) { ticket ->
+                        items(
+                            items = tickets,
+                            key = { it.id.value },
+                            contentType = { "ticket_row" },
+                        ) { ticket ->
                             TicketListRow(
                                 ticket = ticket,
                                 now = now,

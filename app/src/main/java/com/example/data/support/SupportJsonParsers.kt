@@ -106,7 +106,10 @@ object SupportJsonParsers {
             source = SupportChannel.fromWire(o.optCleanString("source")),
             ownership = TicketOwnership.fromWire(o.optCleanString("ownership")),
             assigneeId = if (o.isNull("assignee_id")) null else o.optInt("assignee_id").takeIf { o.has("assignee_id") }?.let { StaffId(it) },
-            assigneeName = o.optCleanString("assignee_name"),
+            assigneeName = o.optCleanString("assignee_name")
+                ?: o.optCleanString("owner_name")
+                ?: o.optCleanString("claimed_by_name")
+                ?: o.optCleanString("handled_by_name"),
             assignedByName = o.optCleanString("assigned_by_name"),
             contactId = ContactId(o.optCleanString("contact_id") ?: ""),
             contactName = o.optCleanString("contact_name"),

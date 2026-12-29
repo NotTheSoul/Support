@@ -28,6 +28,8 @@ data class SupportSemanticColors(
     val mutedInk: Color,
     val divider: Color,
     val surfaceAlt: Color,
+    val outgoingBubble: Color,
+    val incomingBubble: Color,
     val isDark: Boolean,
 )
 
@@ -45,6 +47,8 @@ private val LightSemanticColors = SupportSemanticColors(
     mutedInk = LightMuted,
     divider = LightDivider,
     surfaceAlt = LightSurfaceAlt,
+    outgoingBubble = LightSelected,
+    incomingBubble = LightSurfaceAlt,
     isDark = false,
 )
 
@@ -62,74 +66,13 @@ private val DarkSemanticColors = SupportSemanticColors(
     mutedInk = DarkMuted,
     divider = DarkDivider,
     surfaceAlt = DarkSurfaceAlt,
+    outgoingBubble = DarkSelected,
+    incomingBubble = DarkSurfaceAlt,
     isDark = true,
 )
 
 val LocalSupportColors = staticCompositionLocalOf { LightSemanticColors }
-
-private val PolyfrostLightScheme = lightColorScheme(
-    primary = LightPrimary,
-    onPrimary = LightOnPrimary,
-    primaryContainer = LightSelected,
-    onPrimaryContainer = LightOnSelected,
-    secondary = LightMuted,
-    onSecondary = LightOnPrimary,
-    secondaryContainer = LightSurfaceAlt,
-    onSecondaryContainer = LightInk,
-    tertiary = LightFrostInk,
-    onTertiary = LightOnPrimary,
-    tertiaryContainer = LightFrostSurface,
-    onTertiaryContainer = LightFrostInk,
-    background = LightWindow,
-    onBackground = LightInk,
-    surface = LightWindow,
-    onSurface = LightInk,
-    surfaceVariant = LightSurfaceAlt,
-    onSurfaceVariant = LightMuted,
-    surfaceContainerLowest = LightWindow,
-    surfaceContainerLow = LightSurfaceAlt,
-    surfaceContainer = LightSurfaceAlt,
-    surfaceContainerHigh = Color(0xFFE5ECF4),
-    surfaceContainerHighest = LightDivider,
-    outline = LightOutline,
-    outlineVariant = LightDivider,
-    error = LightErrorInk,
-    onError = LightOnPrimary,
-    errorContainer = LightErrorSurface,
-    onErrorContainer = LightErrorInk,
-)
-
-private val PolyfrostDarkScheme = darkColorScheme(
-    primary = DarkPrimary,
-    onPrimary = DarkOnPrimary,
-    primaryContainer = DarkSelected,
-    onPrimaryContainer = DarkOnSelected,
-    secondary = DarkMuted,
-    onSecondary = DarkWindow,
-    secondaryContainer = DarkSurfaceAlt,
-    onSecondaryContainer = DarkInk,
-    tertiary = DarkFrostInk,
-    onTertiary = DarkWindow,
-    tertiaryContainer = DarkFrostSurface,
-    onTertiaryContainer = DarkFrostInk,
-    background = DarkWindow,
-    onBackground = DarkInk,
-    surface = DarkWindow,
-    onSurface = DarkInk,
-    surfaceVariant = DarkSurfaceAlt,
-    onSurfaceVariant = DarkMuted,
-    surfaceContainerLowest = Color(0xFF0C141B),
-    surfaceContainerLow = Color(0xFF15202B),
-    surfaceContainer = DarkSurfaceAlt,
-    surfaceContainerHigh = Color(0xFF233140),
-    surfaceContainerHighest = DarkDivider,
-    outline = DarkOutline,
-    outlineVariant = DarkDivider,
-    error = DarkErrorInk,
-    onError = DarkWindow,
-    errorContainer = DarkErrorSurface,
-    onErrorContainer = DarkErrorInk,
-)
+val LocalThemeConfig = staticCompositionLocalOf { CustomThemeConfig() }
 
 val PolyfrostShapes = Shapes(
     small = RoundedCornerShape(10.dp),
@@ -146,22 +89,210 @@ enum class AppearanceMode(val label: String) {
 
 @Composable
 fun PolyfrostSupportTheme(
-    appearanceMode: AppearanceMode = AppearanceMode.SYSTEM,
+    themeConfig: CustomThemeConfig = CustomThemeConfig(),
     content: @Composable () -> Unit,
 ) {
-    val darkTheme = when (appearanceMode) {
+    val darkTheme = when (themeConfig.appearanceMode) {
         AppearanceMode.SYSTEM -> isSystemInDarkTheme()
         AppearanceMode.LIGHT -> false
         AppearanceMode.DARK -> true
     }
-    val scheme = if (darkTheme) PolyfrostDarkScheme else PolyfrostLightScheme
-    val semantics = if (darkTheme) DarkSemanticColors else LightSemanticColors
 
-    CompositionLocalProvider(LocalSupportColors provides semantics) {
+    val preset = findThemePreset(themeConfig.presetId)
+    val baseBg = when {
+        themeConfig.backgroundArgb != null -> argbLongToColor(themeConfig.backgroundArgb)
+        darkTheme && themeConfig.amoledBlack -> Color(0xFF000000)
+        darkTheme -> preset.darkBackground
+        else -> preset.lightBackground
+    }
+    val baseSurface = when {
+        themeConfig.surfaceAltArgb != null -> argbLongToColor(themeConfig.surfaceAltArgb)
+        darkTheme && themeConfig.amoledBlack -> Color(0xFF101216)
+        darkTheme -> preset.darkSurface
+        else -> preset.lightSurface
+    }
+    val primary = when {
+        themeConfig.primaryArgb != null -> argbLongToColor(themeConfig.primaryArgb)
+        darkTheme -> preset.darkPrimary
+        else -> preset.lightPrimary
+    }
+    val onPrimary = readableOnColor(primary)
+    val ink = if (darkTheme) DarkInk else LightInk
+    val muted = if (darkTheme) {
+        blendColors(baseBg, DarkMuted, 0.85f)
+    } else {
+        blendColors(baseBg, LightMuted, 0.88f)
+    }
+    val divider = if (darkTheme) {
+        blendColors(baseSurface, Color.White, 0.12f)
+    } else {
+        blendColors(baseSurface, Color.Black, 0.10f)
+    }
+    val outline = if (darkTheme) {
+        blendColors(baseSurface, Color.White, 0.24f)
+    } else {
+        blendColors(baseSurface, Color.Black, 0.20f)
+    }
+    val selectedSurface = if (darkTheme) {
+        blendColors(baseBg, primary, 0.22f)
+    } else {
+        blendColors(baseBg, primary, 0.14f)
+    }
+    val selectedInk = if (darkTheme) {
+        blendColors(primary, Color.White, 0.22f)
+    } else {
+        blendColors(primary, Color.Black, 0.22f)
+    }
+
+    val frostInk = when {
+        themeConfig.frostArgb != null -> argbLongToColor(themeConfig.frostArgb)
+        darkTheme -> preset.darkFrost
+        else -> preset.lightFrost
+    }
+    val frostSurface = if (darkTheme) {
+        blendColors(baseBg, frostInk, 0.22f)
+    } else {
+        blendColors(baseBg, frostInk, 0.14f)
+    }
+
+    val noteInk = when {
+        themeConfig.noteArgb != null -> argbLongToColor(themeConfig.noteArgb)
+        darkTheme -> DarkNoteInk
+        else -> LightNoteInk
+    }
+    val noteSurface = if (darkTheme) {
+        blendColors(baseBg, noteInk, 0.20f)
+    } else {
+        blendColors(baseBg, noteInk, 0.16f)
+    }
+
+    val outgoingBubble = themeConfig.outgoingBubbleArgb?.let(::argbLongToColor) ?: selectedSurface
+    val incomingBubble = themeConfig.incomingBubbleArgb?.let(::argbLongToColor) ?: baseSurface
+
+    val semantics = SupportSemanticColors(
+        noteSurface = noteSurface,
+        noteInk = noteInk,
+        frostSurface = frostSurface,
+        frostInk = frostInk,
+        successSurface = if (darkTheme) DarkSuccessSurface else LightSuccessSurface,
+        successInk = if (darkTheme) DarkSuccessInk else LightSuccessInk,
+        dangerSurface = if (darkTheme) DarkErrorSurface else LightErrorSurface,
+        dangerInk = if (darkTheme) DarkErrorInk else LightErrorInk,
+        selectedSurface = selectedSurface,
+        selectedInk = selectedInk,
+        mutedInk = muted,
+        divider = divider,
+        surfaceAlt = baseSurface,
+        outgoingBubble = outgoingBubble,
+        incomingBubble = incomingBubble,
+        isDark = darkTheme,
+    )
+
+    val containerHigh = if (darkTheme) blendColors(baseSurface, Color.White, 0.06f) else blendColors(baseSurface, Color.Black, 0.05f)
+    val containerLowest = if (darkTheme) blendColors(baseBg, Color.Black, 0.35f) else baseBg
+
+    val scheme = if (darkTheme) {
+        darkColorScheme(
+            primary = primary,
+            onPrimary = onPrimary,
+            primaryContainer = selectedSurface,
+            onPrimaryContainer = selectedInk,
+            secondary = muted,
+            onSecondary = baseBg,
+            secondaryContainer = baseSurface,
+            onSecondaryContainer = ink,
+            tertiary = frostInk,
+            onTertiary = baseBg,
+            tertiaryContainer = frostSurface,
+            onTertiaryContainer = frostInk,
+            background = baseBg,
+            onBackground = ink,
+            surface = baseBg,
+            onSurface = ink,
+            surfaceVariant = baseSurface,
+            onSurfaceVariant = muted,
+            surfaceContainerLowest = containerLowest,
+            surfaceContainerLow = blendColors(baseBg, baseSurface, 0.65f),
+            surfaceContainer = baseSurface,
+            surfaceContainerHigh = containerHigh,
+            surfaceContainerHighest = divider,
+            outline = outline,
+            outlineVariant = divider,
+            error = DarkErrorInk,
+            onError = baseBg,
+            errorContainer = DarkErrorSurface,
+            onErrorContainer = DarkErrorInk,
+        )
+    } else {
+        lightColorScheme(
+            primary = primary,
+            onPrimary = onPrimary,
+            primaryContainer = selectedSurface,
+            onPrimaryContainer = selectedInk,
+            secondary = muted,
+            onSecondary = Color.White,
+            secondaryContainer = baseSurface,
+            onSecondaryContainer = ink,
+            tertiary = frostInk,
+            onTertiary = Color.White,
+            tertiaryContainer = frostSurface,
+            onTertiaryContainer = frostInk,
+            background = baseBg,
+            onBackground = ink,
+            surface = baseBg,
+            onSurface = ink,
+            surfaceVariant = baseSurface,
+            onSurfaceVariant = muted,
+            surfaceContainerLowest = containerLowest,
+            surfaceContainerLow = baseSurface,
+            surfaceContainer = baseSurface,
+            surfaceContainerHigh = containerHigh,
+            surfaceContainerHighest = divider,
+            outline = outline,
+            outlineVariant = divider,
+            error = LightErrorInk,
+            onError = Color.White,
+            errorContainer = LightErrorSurface,
+            onErrorContainer = LightErrorInk,
+        )
+    }
+
+    val scale = themeConfig.fontScale.coerceIn(0.85f, 1.25f)
+    val scaledTypography = if (scale == 1.0f) {
+        PolyfrostTypography
+    } else {
+        PolyfrostTypography.copy(
+            displayLarge = PolyfrostTypography.displayLarge.copy(fontSize = PolyfrostTypography.displayLarge.fontSize * scale),
+            displayMedium = PolyfrostTypography.displayMedium.copy(fontSize = PolyfrostTypography.displayMedium.fontSize * scale),
+            headlineLarge = PolyfrostTypography.headlineLarge.copy(fontSize = PolyfrostTypography.headlineLarge.fontSize * scale),
+            headlineMedium = PolyfrostTypography.headlineMedium.copy(fontSize = PolyfrostTypography.headlineMedium.fontSize * scale),
+            titleLarge = PolyfrostTypography.titleLarge.copy(fontSize = PolyfrostTypography.titleLarge.fontSize * scale),
+            titleMedium = PolyfrostTypography.titleMedium.copy(fontSize = PolyfrostTypography.titleMedium.fontSize * scale),
+            titleSmall = PolyfrostTypography.titleSmall.copy(fontSize = PolyfrostTypography.titleSmall.fontSize * scale),
+            bodyLarge = PolyfrostTypography.bodyLarge.copy(fontSize = PolyfrostTypography.bodyLarge.fontSize * scale),
+            bodyMedium = PolyfrostTypography.bodyMedium.copy(fontSize = PolyfrostTypography.bodyMedium.fontSize * scale),
+            bodySmall = PolyfrostTypography.bodySmall.copy(fontSize = PolyfrostTypography.bodySmall.fontSize * scale),
+            labelLarge = PolyfrostTypography.labelLarge.copy(fontSize = PolyfrostTypography.labelLarge.fontSize * scale),
+            labelMedium = PolyfrostTypography.labelMedium.copy(fontSize = PolyfrostTypography.labelMedium.fontSize * scale),
+            labelSmall = PolyfrostTypography.labelSmall.copy(fontSize = PolyfrostTypography.labelSmall.fontSize * scale),
+        )
+    }
+
+    val shapes = Shapes(
+        small = RoundedCornerShape((themeConfig.bubbleRadiusDp - 4).coerceAtLeast(4).dp),
+        medium = RoundedCornerShape(themeConfig.bubbleRadiusDp.dp),
+        large = RoundedCornerShape((themeConfig.bubbleRadiusDp + 6).coerceAtMost(28).dp),
+        extraLarge = RoundedCornerShape(28.dp),
+    )
+
+    CompositionLocalProvider(
+        LocalSupportColors provides semantics,
+        LocalThemeConfig provides themeConfig,
+    ) {
         MaterialTheme(
             colorScheme = scheme,
-            typography = PolyfrostTypography,
-            shapes = PolyfrostShapes,
+            typography = scaledTypography,
+            shapes = shapes,
             content = content,
         )
     }
@@ -171,4 +302,8 @@ object SupportTheme {
     val colors: SupportSemanticColors
         @Composable
         get() = LocalSupportColors.current
+
+    val config: CustomThemeConfig
+        @Composable
+        get() = LocalThemeConfig.current
 }

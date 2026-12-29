@@ -35,8 +35,8 @@ class MainActivity : ComponentActivity() {
         )
 
         setContent {
-            val appearanceMode by viewModel.appearanceMode.collectAsStateWithLifecycle()
-            PolyfrostSupportTheme(appearanceMode = appearanceMode) {
+            val themeConfig by viewModel.themeConfig.collectAsStateWithLifecycle()
+            PolyfrostSupportTheme(themeConfig = themeConfig) {
                 PolyfrostSupportRoot(
                     viewModel = viewModel,
                     container = container,

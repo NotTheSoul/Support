@@ -16,6 +16,7 @@ import com.example.core.network.SseStreamState
 import com.example.core.session.AuthState
 import com.example.data.support.InvalidationSignal
 import com.example.ui.theme.AppearanceMode
+import com.example.ui.theme.CustomThemeConfig
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,6 +40,9 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     val appearanceMode: StateFlow<AppearanceMode> = container.preferencesStore.appearanceMode
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppearanceMode.SYSTEM)
+
+    val themeConfig: StateFlow<CustomThemeConfig> = container.preferencesStore.themeConfig
+        .stateIn(viewModelScope, SharingStarted.Eagerly, CustomThemeConfig())
 
     val selectedEnvironment: StateFlow<BackendEnvironment> = container.preferencesStore.environment
         .stateIn(viewModelScope, SharingStarted.Eagerly, BackendEnvironment.PRODUCTION)
@@ -107,6 +111,14 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setAppearanceMode(mode: AppearanceMode) {
         viewModelScope.launch { container.preferencesStore.setAppearanceMode(mode) }
+    }
+
+    fun updateThemeConfig(config: CustomThemeConfig) {
+        viewModelScope.launch { container.preferencesStore.setThemeConfig(config) }
+    }
+
+    fun resetThemeConfig() {
+        viewModelScope.launch { container.preferencesStore.setThemeConfig(CustomThemeConfig()) }
     }
 
     fun updateQueueFilter(next: TicketFilter) {

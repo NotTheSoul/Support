@@ -6,23 +6,35 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.core.network.BackendEnvironment
 import com.example.ui.theme.AppearanceMode
+import com.example.ui.theme.CustomThemeConfig
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 private val Context.supportPrefsDataStore by preferencesDataStore(name = "polyfrost_support_prefs")
 
 /**
- * Stores strictly non-sensitive UI preferences (theme appearance & selected environment).
+ * Stores strictly non-sensitive UI preferences (theme config, appearance & selected environment).
  * Never stores bearer tokens, PKCE verifiers, drafts, or staff/player data.
  */
 class PreferencesStore(private val context: Context) {
     private val keyAppearance = stringPreferencesKey("appearance_mode")
+    private val keyCustomTheme = stringPreferencesKey("custom_theme_config")
     private val keyEnvironment = stringPreferencesKey("environment_id")
     private val keyLastQueueView = stringPreferencesKey("last_queue_view")
 
     val appearanceMode: Flow<AppearanceMode> = context.supportPrefsDataStore.data.map { prefs ->
         val raw = prefs[keyAppearance]
         AppearanceMode.entries.firstOrNull { it.name == raw } ?: AppearanceMode.SYSTEM
+    }
+
+    val themeConfig: Flow<CustomThemeConfig> = context.supportPrefsDataStore.data.map { prefs ->
+        val rawJson = prefs[keyCustomTheme]
+        if (!rawJson.isNullOrBlank()) {
+            CustomThemeConfig.fromJson(rawJson)
+        } else {
+            val mode = AppearanceMode.entries.firstOrNull { it.name == prefs[keyAppearance] } ?: AppearanceMode.SYSTEM
+            CustomThemeConfig(appearanceMode = mode)
+        }
     }
 
     val environment: Flow<BackendEnvironment> = context.supportPrefsDataStore.data.map { prefs ->
@@ -35,7 +47,18 @@ class PreferencesStore(private val context: Context) {
     }
 
     suspend fun setAppearanceMode(mode: AppearanceMode) {
-        context.supportPrefsDataStore.edit { it[keyAppearance] = mode.name }
+        context.supportPrefsDataStore.edit { prefs ->
+            prefs[keyAppearance] = mode.name
+            val current = CustomThemeConfig.fromJson(prefs[keyCustomTheme])
+            prefs[keyCustomTheme] = current.copy(appearanceMode = mode).toJson()
+        }
+    }
+
+    suspend fun setThemeConfig(config: CustomThemeConfig) {
+        context.supportPrefsDataStore.edit { prefs ->
+            prefs[keyCustomTheme] = config.toJson()
+            prefs[keyAppearance] = config.appearanceMode.name
+        }
     }
 
     suspend fun setEnvironment(env: BackendEnvironment) {

@@ -11,6 +11,7 @@ import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Rule
 import androidx.compose.material.icons.filled.Settings
@@ -46,6 +47,7 @@ fun MoreScreen(
     onOpenStats: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenMyStatus: () -> Unit,
+    onOpenThemeEditor: () -> Unit,
     onOpenAccount: () -> Unit,
 ) {
     Scaffold(
@@ -106,6 +108,16 @@ fun MoreScreen(
             }
             if (caps.canAccessMeStatusAndFeed) {
                 item { SettingsListRow(title = "My status and notifications", icon = Icons.Default.Person, tone = Tone.INFO, onClick = onOpenMyStatus, testTag = "more_status_row") }
+            }
+            item {
+                SettingsListRow(
+                    title = "Theme editor",
+                    subtitle = "Colors, AMOLED black, avatars, text size",
+                    icon = Icons.Default.Palette,
+                    tone = Tone.FROST,
+                    onClick = onOpenThemeEditor,
+                    testTag = "more_theme_row",
+                )
             }
             item {
                 SettingsListRow(

@@ -99,28 +99,36 @@ fun HomeScreen(
     onOpenApproval: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var loading by remember { mutableStateOf(true) }
+    val homeTicketFilter = remember(caps.hasFullQueue, caps.isSupportDev) {
+        when {
+            caps.hasFullQueue -> TicketFilter(view = QueueView.MINE)
+            caps.isSupportDev -> TicketFilter(view = QueueView.ESCALATED)
+            else -> null
+        }
+    }
+    var myStatus by remember { mutableStateOf(repository.peekMyStatus()) }
+    var nextTicket by remember { mutableStateOf(homeTicketFilter?.let { repository.peekTicketList(it)?.items?.firstOrNull() }) }
+    var feedItems by remember { mutableStateOf(repository.peekFeed().orEmpty()) }
+    var activeIncidentCount by remember { mutableStateOf(repository.peekIncidents("active")?.size ?: 0) }
+    var loading by remember { mutableStateOf(myStatus == null && nextTicket == null && feedItems.isEmpty()) }
     var refreshing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var myStatus by remember { mutableStateOf<MyStatusInfo?>(null) }
-    var nextTicket by remember { mutableStateOf<TicketSummary?>(null) }
-    var feedItems by remember { mutableStateOf<List<FeedEntry>>(emptyList()) }
-    var activeIncidentCount by remember { mutableStateOf(0) }
 
-    suspend fun loadHome(isRefresh: Boolean = false, showIndicator: Boolean = true) {
+    suspend fun loadHome(isRefresh: Boolean = false, showIndicator: Boolean = true, forceRefresh: Boolean = false) {
+        val hasCached = myStatus != null || nextTicket != null || feedItems.isNotEmpty()
         if (isRefresh) {
             if (showIndicator) refreshing = true
-        } else loading = true
+        } else if (!hasCached) {
+            loading = true
+        }
         error = null
         coroutineScope {
-            val statusDeferred = if (caps.canAccessMeStatusAndFeed) async { repository.getMyStatus() } else null
-            val feedDeferred = if (caps.canAccessMeStatusAndFeed) async { repository.getFeed() } else null
-            val mineDeferred = if (caps.hasFullQueue) async {
-                repository.listTickets(TicketFilter(view = QueueView.MINE))
-            } else if (caps.isSupportDev) async {
-                repository.listTickets(TicketFilter(view = QueueView.ESCALATED))
-            } else null
-            val incidentsDeferred = if (caps.hasFullQueue) async { repository.listIncidents("active") } else null
+            val statusDeferred = if (caps.canAccessMeStatusAndFeed) async { repository.getMyStatus(forceRefresh = forceRefresh) } else null
+            val feedDeferred = if (caps.canAccessMeStatusAndFeed) async { repository.getFeed(forceRefresh = forceRefresh) } else null
+            val mineDeferred = homeTicketFilter?.let { filter ->
+                async { repository.listTickets(filter, forceRefresh = forceRefresh) }
+            }
+            val incidentsDeferred = if (caps.hasFullQueue) async { repository.listIncidents("active", forceRefresh = forceRefresh) } else null
 
             when (val sr = statusDeferred?.await()) {
                 is ApiResult.Ok -> myStatus = sr.value
@@ -146,11 +154,11 @@ fun HomeScreen(
         refreshing = false
     }
 
-    LaunchedEffect(Unit) { loadHome() }
+    LaunchedEffect(Unit) { loadHome(forceRefresh = false) }
     LaunchedEffect(Unit) {
         repository.invalidations.collect { sig ->
             if (sig is InvalidationSignal.QueuesAndFeed || sig is InvalidationSignal.Resync || sig is InvalidationSignal.TicketChanged) {
-                loadHome(isRefresh = true, showIndicator = false)
+                loadHome(isRefresh = true, showIndicator = false, forceRefresh = true)
             }
         }
     }
@@ -190,10 +198,11 @@ fun HomeScreen(
                         onClick = onOpenAccount,
                         modifier = Modifier.testTag("home_profile_button"),
                     ) {
+                        val profileCorner = (34f * SupportTheme.config.avatarRadiusPercent.coerceIn(0, 50) / 100f).dp
                         Box(
                             modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(profileCorner))
                                 .background(SupportTheme.colors.selectedSurface),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -210,12 +219,12 @@ fun HomeScreen(
     ) { padding ->
         PullToRefreshBox(
             isRefreshing = refreshing,
-            onRefresh = { scope.launch { loadHome(isRefresh = true) } },
+            onRefresh = { scope.launch { loadHome(isRefresh = true, forceRefresh = true) } },
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            val now = Instant.now()
+            val now = remember(nextTicket, feedItems) { Instant.now() }
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()

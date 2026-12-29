@@ -1,47 +1,71 @@
 package com.example.ui.navigation
 
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Inbox
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -90,7 +114,9 @@ import com.example.ui.settings.RulesScreen
 import com.example.ui.settings.SettingsDetailScreen
 import com.example.ui.settings.SettingsIndexScreen
 import com.example.ui.settings.StatsScreen
+import com.example.ui.settings.ThemeEditorScreen
 import com.example.ui.theme.AppearanceMode
+import com.example.ui.theme.CustomThemeConfig
 import com.example.ui.theme.SupportTheme
 import com.example.ui.ticket.DataExportsScreen
 import com.example.ui.ticket.EditTicketFieldsScreen
@@ -115,6 +141,7 @@ fun PolyfrostSupportRoot(
     val authState by viewModel.authState.collectAsStateWithLifecycle()
     val selectedEnv by viewModel.selectedEnvironment.collectAsStateWithLifecycle()
     val appearanceMode by viewModel.appearanceMode.collectAsStateWithLifecycle()
+    val themeConfig by viewModel.themeConfig.collectAsStateWithLifecycle()
     val streamState by viewModel.streamState.collectAsStateWithLifecycle()
     val queueFilter by viewModel.queueFilter.collectAsStateWithLifecycle()
     val browserUrl by viewModel.launchBrowserUrl.collectAsStateWithLifecycle()
@@ -136,6 +163,7 @@ fun PolyfrostSupportRoot(
                     env = auth.env,
                     container = container,
                     appearanceMode = appearanceMode,
+                    themeConfig = themeConfig,
                     streamState = streamState,
                     queueFilter = queueFilter,
                     pendingDeepLink = pendingDeepLink,
@@ -147,6 +175,8 @@ fun PolyfrostSupportRoot(
                     onUpdateQueueFilter = viewModel::updateQueueFilter,
                     onSetQueueView = viewModel::setQueueView,
                     onSetAppearance = viewModel::setAppearanceMode,
+                    onUpdateThemeConfig = viewModel::updateThemeConfig,
+                    onResetThemeConfig = viewModel::resetThemeConfig,
                     onSignOut = viewModel::signOut,
                 )
             }
@@ -173,6 +203,7 @@ private fun AuthenticatedWorkspace(
     env: com.example.core.network.BackendEnvironment,
     container: AppContainer,
     appearanceMode: AppearanceMode,
+    themeConfig: CustomThemeConfig,
     streamState: StreamBannerState,
     queueFilter: TicketFilter,
     pendingDeepLink: TicketId?,
@@ -184,19 +215,28 @@ private fun AuthenticatedWorkspace(
     onUpdateQueueFilter: (TicketFilter) -> Unit,
     onSetQueueView: (QueueView) -> Unit,
     onSetAppearance: (AppearanceMode) -> Unit,
+    onUpdateThemeConfig: (CustomThemeConfig) -> Unit,
+    onResetThemeConfig: () -> Unit,
     onSignOut: () -> Unit,
 ) {
     val context = LocalContext.current
     val navController = rememberNavController()
-    val snackbarHostState = remember { SnackbarHostState() }
     val rootTabs = remember(caps) { caps.availableRootTabs() }
     val startRoute = remember(caps) { caps.defaultStartTab().route }
     var selectedDetailTicket by remember { mutableStateOf<TicketId?>(null) }
+    var activeToast by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(snackbarMsg) {
         val m = snackbarMsg ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(m)
+        activeToast = m
         onConsumeSnackbar()
+    }
+
+    LaunchedEffect(activeToast) {
+        if (activeToast != null) {
+            delay(2800L)
+            activeToast = null
+        }
     }
 
     LaunchedEffect(pendingDeepLink) {
@@ -224,7 +264,6 @@ private fun AuthenticatedWorkspace(
 
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
-            snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
                 if (isTopLevel && !useRail) {
                     NavigationBar(containerColor = MaterialTheme.colorScheme.background) {
@@ -382,6 +421,7 @@ private fun AuthenticatedWorkspace(
                                 onOpenStats = { navController.navigate(SupportRoutes.STATS) },
                                 onOpenSettings = { navController.navigate(SupportRoutes.SETTINGS_INDEX) },
                                 onOpenMyStatus = { navController.navigate(SupportRoutes.MY_STATUS) },
+                                onOpenThemeEditor = { navController.navigate(SupportRoutes.THEME_EDITOR) },
                                 onOpenAccount = { navController.navigate(SupportRoutes.ACCOUNT) },
                             )
                         }
@@ -730,12 +770,112 @@ private fun AuthenticatedWorkspace(
                                 environment = env,
                                 appearanceMode = appearanceMode,
                                 onSetAppearance = onSetAppearance,
+                                onOpenThemeEditor = { navController.navigate(SupportRoutes.THEME_EDITOR) },
                                 onSignOut = onSignOut,
                                 onBack = { navController.popBackStack() },
                                 onShowMessage = onShowMessage,
                             )
                         }
+
+                        composable(SupportRoutes.THEME_EDITOR) {
+                            ThemeEditorScreen(
+                                config = themeConfig,
+                                onUpdate = onUpdateThemeConfig,
+                                onReset = onResetThemeConfig,
+                                onBack = { navController.popBackStack() },
+                                onShowMessage = onShowMessage,
+                            )
+                        }
                     }
+                }
+            }
+        }
+
+        // Discord-style floating top in-app notification banner (never covers bottom composer/nav)
+        DiscordTopNotificationHost(
+            message = activeToast,
+            onDismiss = { activeToast = null },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        )
+    }
+}
+
+@Composable
+private fun DiscordTopNotificationHost(
+    message: String?,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var dragOffsetY by remember(message) { mutableFloatStateOf(0f) }
+
+    AnimatedVisibility(
+        visible = message != null,
+        enter = slideInVertically(initialOffsetY = { -it - 40 }) + fadeIn(),
+        exit = slideOutVertically(targetOffsetY = { -it - 40 }) + fadeOut(),
+        modifier = modifier,
+    ) {
+        val text = message.orEmpty()
+        val lower = text.lowercase()
+        val (icon, accentColor, bgColor) = when {
+            lower.contains("fail") || lower.contains("error") || lower.contains("couldn") || lower.contains("invalid") -> {
+                Triple(Icons.Default.ErrorOutline, SupportTheme.colors.dangerInk, SupportTheme.colors.dangerSurface)
+            }
+            lower.contains("warn") || lower.contains("pause") || lower.contains("flag") || lower.contains("revoke") -> {
+                Triple(Icons.Default.WarningAmber, SupportTheme.colors.noteInk, SupportTheme.colors.noteSurface)
+            }
+            lower.contains("sent") || lower.contains("saved") || lower.contains("updated") ||
+                lower.contains("resolved") || lower.contains("claimed") || lower.contains("merged") ||
+                lower.contains("copied") || lower.contains("reset") -> {
+                Triple(Icons.Default.CheckCircle, SupportTheme.colors.successInk, SupportTheme.colors.successSurface)
+            }
+            else -> Triple(Icons.Default.Info, MaterialTheme.colorScheme.primary, SupportTheme.colors.surfaceAlt)
+        }
+
+        Surface(
+            color = bgColor,
+            shape = RoundedCornerShape(14.dp),
+            shadowElevation = 6.dp,
+            modifier = Modifier
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+                .graphicsLayer { translationY = dragOffsetY.coerceAtMost(0f) }
+                .border(1.dp, accentColor.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
+                .pointerInput(message) {
+                    detectVerticalDragGestures(
+                        onVerticalDrag = { _, delta ->
+                            dragOffsetY = (dragOffsetY + delta).coerceAtMost(0f)
+                        },
+                        onDragEnd = {
+                            if (dragOffsetY < -36f) onDismiss()
+                            dragOffsetY = 0f
+                        },
+                        onDragCancel = { dragOffsetY = 0f },
+                    )
+                }
+                .clickable(onClick = onDismiss)
+                .testTag("discord_top_notification"),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(icon, contentDescription = null, tint = accentColor, modifier = Modifier.size(18.dp))
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = SupportTheme.colors.mutedInk, modifier = Modifier.size(16.dp))
                 }
             }
         }
