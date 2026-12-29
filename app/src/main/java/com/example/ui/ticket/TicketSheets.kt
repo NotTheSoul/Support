@@ -76,6 +76,7 @@ import com.example.ui.theme.SupportTheme
 fun TicketActionsSheet(
     detail: TicketDetail,
     caps: SupportCapabilities,
+    onOpenOwnership: () -> Unit,
     onResolveOrClose: () -> Unit,
     onSnooze: () -> Unit,
     onEscalate: () -> Unit,
@@ -99,6 +100,18 @@ fun TicketActionsSheet(
                 Text("Ticket actions", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                 IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Close") }
             }
+            SettingsListRow(
+                title = "Ownership & assign",
+                subtitle = when {
+                    !detail.summary.assigneeName.isNullOrBlank() -> "Owned by ${detail.summary.assigneeName}"
+                    detail.summary.ownership == com.example.core.model.TicketOwnership.AGENT -> "Handled by ${detail.personaName} (AI)"
+                    detail.summary.ownership == com.example.core.model.TicketOwnership.UP_FOR_GRABS -> "Unclaimed — claim or assign"
+                    else -> detail.summary.ownership.label
+                },
+                icon = Icons.Default.Person,
+                tone = Tone.INFO,
+                onClick = { onDismiss(); onOpenOwnership() },
+            )
             if (detail.access.manage && detail.summary.status != TicketStatus.CLOSED) {
                 SettingsListRow(
                     title = if (detail.summary.status == TicketStatus.RESOLVED) "Close ticket" else "Resolve or close",
@@ -197,8 +210,14 @@ fun OwnershipSheet(
                 Text("Ownership", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                 IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Close") }
             }
+            val ownerSummary = when {
+                !detail.summary.assigneeName.isNullOrBlank() -> detail.summary.assigneeName
+                detail.summary.ownership == com.example.core.model.TicketOwnership.AGENT -> "${detail.personaName} (AI)"
+                detail.summary.ownership == com.example.core.model.TicketOwnership.UP_FOR_GRABS -> "Unclaimed — Up for grabs"
+                else -> detail.summary.ownership.label
+            }
             Text(
-                "Current owner: ${detail.summary.assigneeName ?: detail.summary.ownership.label}",
+                "Current owner: $ownerSummary",
                 style = MaterialTheme.typography.bodyMedium,
                 color = SupportTheme.colors.mutedInk,
             )
@@ -211,20 +230,28 @@ fun OwnershipSheet(
             if (canAssignOthers) {
                 SettingsListRow(
                     title = "Take over",
-                    subtitle = "End the current owner or Frost flow",
+                    subtitle = "End the current owner or ${detail.personaName} flow",
                     icon = Icons.Default.Person,
                     tone = Tone.NOTE,
                     onClick = { onDismiss(); onTakeOver() },
                 )
                 Text("Assign to", style = MaterialTheme.typography.labelLarge, color = SupportTheme.colors.mutedInk)
-                roster.forEach { st ->
-                    SettingsListRow(
-                        title = st.name,
-                        subtitle = if (st.awayUntil != null) "Away · ${st.awayNote.orEmpty()}" else "Available · ${st.claims}/${st.maxClaims} claims",
-                        icon = Icons.Default.Person,
-                        tone = if (st.awayUntil != null) Tone.NOTE else Tone.INFO,
-                        onClick = { onDismiss(); onAssign(st.id.value) },
+                if (roster.isEmpty()) {
+                    Text(
+                        "No staff members loaded yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SupportTheme.colors.mutedInk,
                     )
+                } else {
+                    roster.forEach { st ->
+                        SettingsListRow(
+                            title = st.name,
+                            subtitle = if (st.awayUntil != null) "Away · ${st.awayNote.orEmpty()}" else "Available · ${st.claims}/${st.maxClaims} claims",
+                            icon = Icons.Default.Person,
+                            tone = if (st.awayUntil != null) Tone.NOTE else Tone.INFO,
+                            onClick = { onDismiss(); onAssign(st.id.value) },
+                        )
+                    }
                 }
             }
             OutlinedTextField(

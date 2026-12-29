@@ -47,6 +47,9 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     val selectedEnvironment: StateFlow<BackendEnvironment> = container.preferencesStore.environment
         .stateIn(viewModelScope, SharingStarted.Eagerly, BackendEnvironment.PRODUCTION)
 
+    val logWordWrap: StateFlow<Boolean> = container.preferencesStore.logWordWrap
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
     private val _streamState = MutableStateFlow<StreamBannerState>(StreamBannerState.Idle)
     val streamState: StateFlow<StreamBannerState> = _streamState.asStateFlow()
 
@@ -119,6 +122,10 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     fun resetThemeConfig() {
         viewModelScope.launch { container.preferencesStore.setThemeConfig(CustomThemeConfig()) }
+    }
+
+    fun setLogWordWrap(enabled: Boolean) {
+        viewModelScope.launch { container.preferencesStore.setLogWordWrap(enabled) }
     }
 
     fun updateQueueFilter(next: TicketFilter) {
@@ -285,6 +292,29 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
                 val step = json?.optString("step").orEmpty().ifBlank { "Working…" }
                 if (ticketId != null) {
                     container.repository.emitInvalidation(InvalidationSignal.AgentProgress(ticketId, step))
+                }
+            }
+            "agent_typing" -> {
+                if (ticketId != null) {
+                    val typing = json?.optBoolean("typing", true) ?: true
+                    val step = json?.optString("step")?.takeIf { it.isNotBlank() && it != "null" }
+                    val name = json?.optString("name")?.takeIf { it.isNotBlank() && it != "null" } ?: "Frost"
+                    container.repository.emitInvalidation(
+                        InvalidationSignal.TypingSignal(ticketId = ticketId, actorName = name, isAgent = true, typing = typing, stepText = step),
+                    )
+                }
+            }
+            "staff_typing", "typing" -> {
+                if (ticketId != null) {
+                    val actor = json?.optString("actor_name")?.takeIf { it.isNotBlank() && it != "null" }
+                        ?: json?.optString("name")?.takeIf { it.isNotBlank() && it != "null" }
+                    val typing = json?.optBoolean("typing", true) ?: true
+                    val isAgent = json?.optString("actor_kind").equals("agent", ignoreCase = true)
+                    if (actor != null) {
+                        container.repository.emitInvalidation(
+                            InvalidationSignal.TypingSignal(ticketId = ticketId, actorName = actor, isAgent = isAgent, typing = typing),
+                        )
+                    }
                 }
             }
             "link_approval" -> container.repository.emitInvalidation(InvalidationSignal.LinkApprovals)

@@ -28,6 +28,9 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.RocketLaunch
+import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -50,6 +53,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -68,9 +72,11 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.core.model.DiscordText
 import com.example.core.model.MarkdownBlock
 import com.example.core.model.MarkdownSpan
+import com.example.core.model.SupportChannel
 import com.example.core.model.TicketOwnership
 import com.example.core.model.TicketStatus
 import com.example.core.model.TicketSummary
@@ -85,6 +91,42 @@ private val MARKDOWN_TIME_FMT: DateTimeFormatter =
     DateTimeFormatter.ofPattern("MMM d, HH:mm").withZone(ZoneId.systemDefault())
 
 enum class Tone { NEUTRAL, INFO, NOTE, FROST, SUCCESS, DANGER }
+
+@Composable
+fun ChannelIcon(
+    channel: SupportChannel,
+    tint: Color = SupportTheme.colors.mutedInk,
+    sizeDp: Int = 13,
+    modifier: Modifier = Modifier,
+) {
+    when (channel) {
+        SupportChannel.DISCORD -> Icon(
+            painter = painterResource(id = R.drawable.ic_channel_discord),
+            contentDescription = "Discord",
+            tint = tint,
+            modifier = modifier.size(sizeDp.dp),
+        )
+        SupportChannel.PANEL -> Icon(
+            imageVector = Icons.Default.Public,
+            contentDescription = "Panel",
+            tint = tint,
+            modifier = modifier.size(sizeDp.dp),
+        )
+        SupportChannel.INGAME -> Icon(
+            imageVector = Icons.Default.SportsEsports,
+            contentDescription = "In game",
+            tint = tint,
+            modifier = modifier.size(sizeDp.dp),
+        )
+        SupportChannel.LAUNCHER -> Icon(
+            imageVector = Icons.Default.RocketLaunch,
+            contentDescription = "Launcher",
+            tint = tint,
+            modifier = modifier.size(sizeDp.dp),
+        )
+        SupportChannel.UNKNOWN -> Unit
+    }
+}
 
 @Composable
 fun toneColors(tone: Tone): Pair<Color, Color> {
@@ -400,14 +442,25 @@ fun TicketListRow(
                     )
                 }
 
-                // Meta line
-                Text(
-                    text = "${ticket.number} · ${ticket.contactName ?: "Player"} · ${ticket.source.label}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                    color = SupportTheme.colors.mutedInk,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                // Meta line with channel icon
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = "${ticket.number} · ${ticket.contactName ?: "Player"}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                        color = SupportTheme.colors.mutedInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    ChannelIcon(
+                        channel = ticket.source,
+                        tint = SupportTheme.colors.mutedInk,
+                        sizeDp = 13,
+                    )
+                }
 
                 // Compact tags / status / owner / category / priority strip
                 FlowRow(

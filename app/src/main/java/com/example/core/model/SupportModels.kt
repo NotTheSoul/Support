@@ -45,10 +45,18 @@ enum class AuthorKind(val wire: String) {
     STAFF("staff"),
     AGENT("agent"),
     SYSTEM("system"),
+    AUTO("auto"),
     UNKNOWN("unknown");
 
     companion object {
-        fun fromWire(value: String?): AuthorKind = entries.firstOrNull { it.wire == value } ?: UNKNOWN
+        fun fromWire(value: String?): AuthorKind = when (value?.trim()?.lowercase()) {
+            "contact", "player", "user" -> CONTACT
+            "staff", "admin", "moderator", "helper" -> STAFF
+            "agent", "frost", "ai" -> AGENT
+            "system" -> SYSTEM
+            "auto", "auto_reply", "autoreply", "rule", "bot" -> AUTO
+            else -> UNKNOWN
+        }
     }
 }
 
@@ -196,6 +204,7 @@ data class TicketSummary(
     val updatedAt: Instant,
     val agentStep: String? = null,
     val hasDraftReady: Boolean = false,
+    val agentTyping: Boolean = false,
 )
 
 data class AttachmentInfo(

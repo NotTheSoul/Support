@@ -77,6 +77,8 @@ fun LogViewerScreen(
     attachmentId: AttachmentId,
     fileName: String,
     repository: SupportRepository,
+    wrapLines: Boolean,
+    onToggleWrapLines: (Boolean) -> Unit,
     onBack: () -> Unit,
     onShowMessage: (String) -> Unit,
 ) {
@@ -90,7 +92,6 @@ fun LogViewerScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
     var errorsOnly by remember { mutableStateOf(false) }
-    var wrapLines by remember { mutableStateOf(true) }
     var matchCursor by remember { mutableIntStateOf(0) }
 
     val saveLauncher = rememberLauncherForActivityResult(
@@ -140,8 +141,12 @@ fun LogViewerScreen(
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") } },
                 title = { Text(fileName, maxLines = 1) },
                 actions = {
-                    IconButton(onClick = { wrapLines = !wrapLines }) {
-                        Icon(Icons.Default.WrapText, contentDescription = if (wrapLines) "Unwrap lines" else "Wrap lines")
+                    IconButton(onClick = { onToggleWrapLines(!wrapLines) }) {
+                        Icon(
+                            Icons.Default.WrapText,
+                            contentDescription = if (wrapLines) "Disable word wrap" else "Enable word wrap",
+                            tint = if (wrapLines) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
+                        )
                     }
                     if (lines.isNotEmpty()) {
                         IconButton(onClick = { saveLauncher.launch(fileName) }) {
@@ -189,6 +194,12 @@ fun LogViewerScreen(
                     selected = errorsOnly,
                     onClick = { errorsOnly = !errorsOnly },
                     label = { Text("Errors") },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                )
+                FilterChip(
+                    selected = wrapLines,
+                    onClick = { onToggleWrapLines(!wrapLines) },
+                    label = { Text("Wrap") },
                     modifier = Modifier.heightIn(min = 48.dp),
                 )
                 if (matchIndices.isNotEmpty()) {

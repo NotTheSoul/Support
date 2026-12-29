@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -62,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.model.ComposerAudience
+import com.example.core.model.MacroInfo
 import com.example.core.model.StagedDraft
 import com.example.core.model.StagedImage
 import com.example.core.model.TicketDetail
@@ -70,6 +73,39 @@ import com.example.ui.components.StatusBadge
 import com.example.ui.components.Tone
 import com.example.ui.theme.SupportTheme
 import java.util.UUID
+
+private val SLASH_MACRO_REGEX = Regex("""(?:^|\s)(/([^\s/]*))$""")
+
+/**
+ * Finds an active Discord/Minecraft-style slash macro command at the end of [text],
+ * returning the replacement range (covering `/query`) and the query string without `/`.
+ * Returns null inside URLs (no whitespace before `/`) or after spaces.
+ */
+fun findSlashMacroTrigger(text: String): Pair<IntRange, String>? {
+    val match = SLASH_MACRO_REGEX.find(text) ?: return null
+    val tokenGroup = match.groups[1] ?: return null
+    val queryGroup = match.groups[2] ?: return null
+    return tokenGroup.range to queryGroup.value
+}
+
+fun filterMacrosForSlash(macros: List<MacroInfo>, query: String): List<MacroInfo> {
+    if (query.isBlank()) return macros.take(12)
+    val q = query.trim().lowercase()
+    return macros.filter { m ->
+        m.name.lowercase().contains(q) ||
+            m.description?.lowercase()?.contains(q) == true ||
+            m.tags.any { it.lowercase().contains(q) } ||
+            m.body.lowercase().contains(q)
+    }.sortedBy { m ->
+        val nameLower = m.name.lowercase()
+        when {
+            nameLower.startsWith(q) -> 0
+            nameLower.contains(q) -> 1
+            m.tags.any { it.lowercase().startsWith(q) } -> 2
+            else -> 3
+        }
+    }.take(12)
+}
 
 private const val MAX_CODE_POINTS = 4_000
 private const val MAX_IMAGES = 4
@@ -82,8 +118,12 @@ fun TicketComposer(
     audience: ComposerAudience,
     draft: StagedDraft,
     sending: Boolean,
+    macros: List<MacroInfo> = emptyList(),
+    typingIndicatorText: String? = null,
+    typingIndicatorIsAgent: Boolean = false,
     onSelectAudience: (ComposerAudience) -> Unit,
     onTextChange: (String) -> Unit,
+    onInsertMacro: (MacroInfo, IntRange) -> Unit = { _, _ -> },
     onStageImage: (StagedImage, ByteArray) -> Unit,
     onRemoveImage: (String) -> Unit,
     onOpenMacros: () -> Unit,
@@ -159,6 +199,13 @@ fun TicketComposer(
         ComposerAudience.WHISPER -> "${detail.personaName} + staff"
     }
 
+    val slashTrigger = remember(draft.text, audience, detail.access.manage) {
+        if (audience == ComposerAudience.REPLY && detail.access.manage) findSlashMacroTrigger(draft.text) else null
+    }
+    val slashSuggestions = remember(slashTrigger, macros) {
+        if (slashTrigger != null) filterMacrosForSlash(macros, slashTrigger.second) else emptyList()
+    }
+
     Surface(
         color = MaterialTheme.colorScheme.background,
         tonalElevation = 1.dp,
@@ -167,6 +214,142 @@ fun TicketComposer(
             .imePadding(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
+            // Discord/Minecraft-style slash macro autocomplete popup above composer
+            if (slashTrigger != null && macros.isNotEmpty()) {
+                Surface(
+                    color = SupportTheme.colors.surfaceAlt,
+                    shadowElevation = 6.dp,
+                    shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp)
+                        .border(1.dp, SupportTheme.colors.divider, RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
+                        .testTag("slash_macro_popup"),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.Bolt,
+                                contentDescription = null,
+                                tint = SupportTheme.colors.frostInk,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = if (slashTrigger.second.isBlank()) "Macros" else "Macros matching /${slashTrigger.second}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = SupportTheme.colors.mutedInk,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "${slashSuggestions.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SupportTheme.colors.mutedInk,
+                            )
+                        }
+                        HorizontalDivider(color = SupportTheme.colors.divider)
+                        if (slashSuggestions.isEmpty()) {
+                            Text(
+                                text = "No macros match /${slashTrigger.second}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SupportTheme.colors.mutedInk,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            )
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 216.dp),
+                            ) {
+                                items(slashSuggestions, key = { it.id.value }) { macro ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable(role = Role.Button) {
+                                                onInsertMacro(macro, slashTrigger.first)
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(26.dp)
+                                                .clip(RoundedCornerShape(7.dp))
+                                                .background(SupportTheme.colors.frostSurface),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Bolt,
+                                                contentDescription = null,
+                                                tint = SupportTheme.colors.frostInk,
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                            Text(
+                                                text = "/${macro.name}",
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                color = MaterialTheme.colorScheme.onBackground,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = macro.description?.takeIf { it.isNotBlank() } ?: macro.body.replace('\n', ' '),
+                                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                                                color = SupportTheme.colors.mutedInk,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        if (macro.resolution != null) {
+                                            StatusBadge("Resolves", Tone.SUCCESS, compact = true)
+                                        } else if (macro.requestKinds.isNotEmpty()) {
+                                            StatusBadge("+${macro.requestKinds.size} file", Tone.INFO, compact = true)
+                                        }
+                                    }
+                                    HorizontalDivider(color = SupportTheme.colors.divider.copy(alpha = 0.5f))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Live typing/working status strip (only when real backend signal is active)
+            if (!typingIndicatorText.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            if (typingIndicatorIsAgent) SupportTheme.colors.frostSurface.copy(alpha = 0.55f)
+                            else SupportTheme.colors.selectedSurface.copy(alpha = 0.55f),
+                        )
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .testTag("ticket_typing_indicator"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(11.dp),
+                        strokeWidth = 1.6.dp,
+                        color = if (typingIndicatorIsAgent) SupportTheme.colors.frostInk else SupportTheme.colors.selectedInk,
+                    )
+                    Text(
+                        text = typingIndicatorText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
+                        color = if (typingIndicatorIsAgent) SupportTheme.colors.frostInk else SupportTheme.colors.selectedInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
             HorizontalDivider(color = SupportTheme.colors.divider)
             Column(
                 modifier = Modifier
@@ -283,7 +466,7 @@ fun TicketComposer(
                         if (draft.text.isEmpty()) {
                             Text(
                                 text = when (audience) {
-                                    ComposerAudience.REPLY -> "Reply to $playerLabel…"
+                                    ComposerAudience.REPLY -> if (detail.access.manage) "Reply to $playerLabel… (/ for macros)" else "Reply to $playerLabel…"
                                     ComposerAudience.NOTE -> "Add internal note…"
                                     ComposerAudience.WHISPER -> "Guide ${detail.personaName}…"
                                 },

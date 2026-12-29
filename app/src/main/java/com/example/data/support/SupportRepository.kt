@@ -138,6 +138,13 @@ sealed interface InvalidationSignal {
     data object LinkApprovals : InvalidationSignal
     data object Builds : InvalidationSignal
     data class AgentProgress(val ticketId: TicketId, val stepText: String) : InvalidationSignal
+    data class TypingSignal(
+        val ticketId: TicketId,
+        val actorName: String,
+        val isAgent: Boolean,
+        val typing: Boolean,
+        val stepText: String? = null,
+    ) : InvalidationSignal
     data object Resync : InvalidationSignal
 }
 

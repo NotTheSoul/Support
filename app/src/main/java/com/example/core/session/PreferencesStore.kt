@@ -1,6 +1,7 @@
 package com.example.core.session
 
 import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -21,6 +22,7 @@ class PreferencesStore(private val context: Context) {
     private val keyCustomTheme = stringPreferencesKey("custom_theme_config")
     private val keyEnvironment = stringPreferencesKey("environment_id")
     private val keyLastQueueView = stringPreferencesKey("last_queue_view")
+    private val keyLogWordWrap = booleanPreferencesKey("log_word_wrap")
 
     val appearanceMode: Flow<AppearanceMode> = context.supportPrefsDataStore.data.map { prefs ->
         val raw = prefs[keyAppearance]
@@ -46,6 +48,10 @@ class PreferencesStore(private val context: Context) {
         com.example.core.model.QueueView.entries.firstOrNull { it.name == raw }
     }
 
+    val logWordWrap: Flow<Boolean> = context.supportPrefsDataStore.data.map { prefs ->
+        prefs[keyLogWordWrap] ?: false
+    }
+
     suspend fun setAppearanceMode(mode: AppearanceMode) {
         context.supportPrefsDataStore.edit { prefs ->
             prefs[keyAppearance] = mode.name
@@ -67,5 +73,9 @@ class PreferencesStore(private val context: Context) {
 
     suspend fun setLastQueueView(view: com.example.core.model.QueueView) {
         context.supportPrefsDataStore.edit { it[keyLastQueueView] = view.name }
+    }
+
+    suspend fun setLogWordWrap(enabled: Boolean) {
+        context.supportPrefsDataStore.edit { it[keyLogWordWrap] = enabled }
     }
 }

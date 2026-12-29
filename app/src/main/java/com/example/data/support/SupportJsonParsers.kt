@@ -146,6 +146,7 @@ object SupportJsonParsers {
             updatedAt = o.optInstant("updated_at") ?: Instant.EPOCH,
             agentStep = o.optCleanString("agent_step"),
             hasDraftReady = o.optBoolean("draft_ready", false),
+            agentTyping = o.optBoolean("agent_typing", false),
         )
     }
 
@@ -170,18 +171,51 @@ object SupportJsonParsers {
             manage = o.optBoolean("can_manage", viewObj?.optBoolean("manage", false) ?: false),
             maintainer = viewObj?.optBoolean("maintainer", false) ?: false,
         )
+        val personaName = o.optCleanString("persona") ?: o.optCleanString("persona_name") ?: "Frost"
+        val userObj = o.optJSONObject("user")
+        val cObjEarly = o.optJSONObject("contact")
+        val resolvedPlayerName = cObjEarly?.optCleanString("display_name")
+            ?: summary.contactName
+            ?: userObj?.optCleanString("name")
+            ?: userObj?.optCleanString("username")
+        val patchedSummary = if (summary.contactName == null && resolvedPlayerName != null) {
+            summary.copy(contactName = resolvedPlayerName)
+        } else {
+            summary
+        }
         val msgsArr = o.optJSONArray("messages") ?: JSONArray()
-        val messages = List(msgsArr.length()) { parseMessage(msgsArr.getJSONObject(it)) }
+        val messages = List(msgsArr.length()) { i ->
+            val parsed = parseMessage(msgsArr.getJSONObject(i))
+            if (
+                parsed.authorKind == AuthorKind.CONTACT &&
+                (parsed.authorName.isNullOrBlank() || parsed.authorName.equals("player", ignoreCase = true)) &&
+                !resolvedPlayerName.isNullOrBlank()
+            ) {
+                parsed.copy(authorName = resolvedPlayerName)
+            } else {
+                parsed
+            }
+        }
         val evArr = o.optJSONArray("events") ?: JSONArray()
         val events = List(evArr.length()) { i ->
             val e = evArr.getJSONObject(i)
+            val kind = e.optCleanString("kind") ?: "event"
+            val actorName = e.optCleanString("actor_name")
+            val dataObj = e.optJSONObject("data")
+            val explicitSummary = e.optCleanString("summary")
+            val computedSummary = explicitSummary ?: describeTicketEvent(
+                kind = kind,
+                data = dataObj,
+                actorName = actorName,
+                personaName = personaName,
+            )
             TicketEventItem(
                 id = e.optCleanString("id") ?: "$i",
-                kind = e.optCleanString("kind") ?: "event",
-                summary = e.optCleanString("summary") ?: e.optCleanString("kind") ?: "Event",
-                actorName = e.optCleanString("actor_name"),
+                kind = kind,
+                summary = computedSummary,
+                actorName = actorName,
                 createdAt = e.optInstant("created_at") ?: Instant.EPOCH,
-                dataJson = e.optJSONObject("data")?.toString(),
+                dataJson = dataObj?.toString(),
             )
         }
         val attArr = o.optJSONArray("attachments") ?: JSONArray()
@@ -286,7 +320,7 @@ object SupportJsonParsers {
             )
         }
         return TicketDetail(
-            summary = summary,
+            summary = patchedSummary,
             access = access,
             messages = messages,
             events = events,
@@ -299,35 +333,253 @@ object SupportJsonParsers {
             releaseWatches = watches,
             contact = contact,
             watching = o.optBoolean("watching", false),
-            personaName = o.optCleanString("persona_name") ?: "Frost",
+            personaName = personaName,
         )
     }
 
-    fun parseMessage(m: JSONObject): TicketMessage = TicketMessage(
-        id = MessageId(m.optLong("id")),
-        ticketId = TicketId(m.optCleanString("ticket_id") ?: ""),
-        authorKind = AuthorKind.fromWire(m.optCleanString("author_kind")),
-        authorUserId = if (m.isNull("author_user_id") || !m.has("author_user_id")) null else StaffId(m.optInt("author_user_id")),
-        authorName = m.optCleanString("author_name"),
-        authorAccountName = m.optCleanString("author_account_name"),
-        channel = SupportChannel.fromWire(m.optCleanString("channel")),
-        content = m.optString("content", ""),
-        internal = m.optBoolean("internal", false),
-        toAgent = m.optBoolean("to_agent", false),
-        delivery = m.optCleanString("delivery") ?: "sent",
-        draftState = m.optCleanString("draft_state"),
-        draftActionsJson = m.optJSONObject("draft_actions")?.toString(),
-        awaitingChoice = m.optBoolean("awaiting_choice", false),
-        offersFix = m.optBoolean("offers_fix", false),
-        onDiscord = m.optBoolean("on_discord", false),
-        attachmentIds = m.optJSONArray("attachment_ids").strings().map { AttachmentId(it) },
-        createdAt = m.optInstant("created_at") ?: Instant.EPOCH,
-        queuedAt = m.optInstant("queued_at"),
-        editedAt = m.optInstant("edited_at"),
-        deletedAt = m.optInstant("deleted_at"),
-        flagged = m.optCleanString("flagged"),
-        mergedIntoId = m.optCleanString("merged_into_id")?.let { TicketId(it) },
-    )
+    /**
+     * Converts raw plus-backend ticket event `(kind, data, actor_name)` payloads into crisp,
+     * human-readable timeline copy mirroring plus-admin-dashboard's EventLine.tsx.
+     */
+    fun describeTicketEvent(
+        kind: String,
+        data: JSONObject?,
+        actorName: String?,
+        personaName: String = "Frost",
+    ): String {
+        val who = actorName ?: "Someone"
+        val action = data?.optCleanString("action")
+        val byAgent = data?.optCleanString("by") == "agent" || data?.has("run_id") == true && !data.isNull("run_id")
+        return when (kind.lowercase()) {
+            "status" -> {
+                val to = data?.optCleanString("to")?.let { TicketStatus.fromWire(it).takeIf { s -> s != TicketStatus.UNKNOWN }?.label ?: it.replace('_', ' ') }
+                val reason = data?.optCleanString("reason")
+                val resolution = data?.optCleanString("resolution")?.let { ResolutionOutcome.fromWire(it)?.label ?: it.replace('_', ' ') }
+                when (reason) {
+                    "created" -> {
+                        if (data?.optCleanString("split_from") != null) "Opened by a split"
+                        else {
+                            val where = when (data?.optCleanString("source")) {
+                                "ingame" -> "in-game"
+                                "discord" -> "on Discord"
+                                "launcher" -> "in the launcher"
+                                "panel" -> "in the panel"
+                                else -> null
+                            }
+                            if (where != null) "Opened $where" else "Ticket opened"
+                        }
+                    }
+                    "contact_reply" -> {
+                        val from = data?.optCleanString("from")
+                        if (from == "resolved" || from == "closed") "Reopened by player reply"
+                        else "Player replied · moved to ${to ?: "new status"}"
+                    }
+                    "same_problem" -> "Reopened by player (same problem)"
+                    "reply" -> if (to != null) "Moved to $to after reply" else "Updated after reply"
+                    "greeting_only" -> "Waiting on player after greeting"
+                    "issue_draft" -> "On hold while issue draft waits"
+                    "player_solved", "solve_check_no_turn", "solve_check_takeover" ->
+                        if (resolution != null) "Player pressed Solved · $resolution" else "Player pressed Solved"
+                    "auto_close" -> "Closed automatically"
+                    else -> when {
+                        to.equals("Resolved", ignoreCase = true) && resolution != null ->
+                            if (actorName != null) "$actorName resolved as $resolution" else "Resolved as $resolution"
+                        to.equals("Closed", ignoreCase = true) ->
+                            if (actorName != null) "$actorName closed this ticket" else "Ticket closed"
+                        to != null && actorName != null -> "$actorName set status to $to"
+                        to != null -> "Moved to $to"
+                        else -> "Status updated"
+                    }
+                }
+            }
+            "claim" -> if (data?.optBoolean("auto", false) == true) "$who claimed by replying" else "$who claimed this ticket"
+            "release" -> "$who released this ticket (up for grabs)"
+            "auto_release" -> "Auto-released after no reply from owner"
+            "away_release" -> "Released because owner is away"
+            "handover_request" -> "$who requested a handover"
+            "handover_kept" -> "$who kept this ticket"
+            "takeover" -> {
+                val from = data?.optCleanString("from_name")
+                    ?: if (data?.optCleanString("from") == "agent" || data?.isNull("from") != false) personaName else null
+                if (from != null) "$who took over from $from" else "$who took over this ticket"
+            }
+            "assign" -> {
+                val toRaw = data?.optCleanString("to")
+                val toName = data?.optCleanString("to_name") ?: data?.optCleanString("assignee_name")
+                val by = actorName ?: if (byAgent) personaName else "Intake"
+                when {
+                    toRaw == "agent" -> "$by assigned to $personaName"
+                    toName != null -> "$who assigned to $toName"
+                    data != null && data.has("to") && data.isNull("to") -> "$who removed the assignee"
+                    else -> "$who updated assignment"
+                }
+            }
+            "handoff" -> {
+                val reason = data?.optCleanString("reason")?.replace('_', ' ')
+                if (!reason.isNullOrBlank()) "Handed off: $reason" else "Handed off to the team"
+            }
+            "hand_back" -> "$who handed back to $personaName"
+            "pause" -> if (actorName != null) "$actorName paused $personaName" else "$personaName paused"
+            "resume" -> if (actorName != null) "$actorName resumed $personaName" else "$personaName resumed"
+            "category" -> {
+                val to = data?.optCleanString("to")?.replace('_', ' ')
+                when {
+                    data?.optCleanString("by") == "contact" && to != null -> "Player picked $to"
+                    data?.optCleanString("reason") == "rule" && to != null -> "Rule set category to $to"
+                    actorName != null && to != null -> "$actorName set category to $to"
+                    to != null -> "Category set to $to"
+                    else -> "Category updated"
+                }
+            }
+            "project" -> {
+                val list = data?.optJSONArray("to").strings().joinToString(", ")
+                if (data?.optCleanString("reason") == "rule" && list.isNotBlank()) "Rule set project: $list"
+                else if (list.isNotBlank()) "$who set project: $list"
+                else "Projects updated"
+            }
+            "subject" -> {
+                val to = data?.optCleanString("to")
+                val by = actorName ?: personaName
+                if (to != null) "$by renamed to “$to”" else "$by renamed the ticket"
+            }
+            "tag" -> {
+                val fromSet = data?.optJSONArray("from").strings().toSet()
+                val toList = data?.optJSONArray("to").strings()
+                val added = toList.filterNot { it in fromSet }
+                val removed = fromSet.filterNot { it in toList }
+                val by = actorName ?: if (data?.optCleanString("reason") == "rule") "A rule" else personaName
+                val parts = buildList {
+                    if (added.isNotEmpty()) add("added ${added.joinToString(", ") { "#$it" }}")
+                    if (removed.isNotEmpty()) add("removed ${removed.joinToString(", ") { "#$it" }}")
+                }
+                if (parts.isNotEmpty()) "$by ${parts.joinToString(" and ")}" else "$by updated tags"
+            }
+            "priority" -> {
+                val p = data?.optInt("to", 0) ?: 0
+                val level = if (p > 0) "High" else "Normal"
+                val by = actorName ?: if (byAgent) personaName else "System"
+                "$by set priority to $level"
+            }
+            "resolution" -> {
+                val to = data?.optCleanString("to")?.let { ResolutionOutcome.fromWire(it)?.label ?: it.replace('_', ' ') }
+                if (to != null) "$who set resolution to $to" else "Resolution updated"
+            }
+            "rule" -> {
+                val ruleName = data?.optCleanString("name")?.let { "Rule “$it”" } ?: "A rule"
+                val outcome = data?.optCleanString("outcome")
+                val resolvedAs = if (data?.optBoolean("resolved", false) == true) {
+                    data.optCleanString("resolved_as")?.let { ResolutionOutcome.fromWire(it)?.label ?: it.replace('_', ' ') }
+                } else null
+                val resSuffix = if (resolvedAs != null) " · resolved as $resolvedAs" else ""
+                when (outcome) {
+                    "suggested" -> "$ruleName suggested a reply (not sent)"
+                    "sent" -> "$ruleName sent an automatic reply$resSuffix"
+                    "accepted" -> "${actorName ?: "Staff"} sent ${if (data?.optCleanString("name") != null) "“${data.optCleanString("name")}”" else "a rule"} suggestion$resSuffix"
+                    else -> if (resolvedAs != null) "$ruleName resolved as $resolvedAs" else "$ruleName updated this ticket"
+                }
+            }
+            "escalate" -> when (action) {
+                "cleared", "removed" -> "$who cleared escalation"
+                "pass" -> "$who passed escalation"
+                else -> {
+                    val note = data?.optCleanString("note")
+                    if (!note.isNullOrBlank()) "$who escalated: $note" else "$who escalated to a developer"
+                }
+            }
+            "snooze" -> {
+                val version = data?.optCleanString("version") ?: data?.optJSONObject("release")?.optCleanString("version")
+                val until = data?.optCleanString("until") ?: data?.optCleanString("snoozed_until")
+                when {
+                    version != null -> "$who snoozed until $version"
+                    until != null -> "$who snoozed this ticket"
+                    else -> if (actorName != null) "$actorName ended snooze" else "Snooze ended"
+                }
+            }
+            "merge" -> when (action) {
+                "split_from" -> "Split from another ticket"
+                "split_to" -> "$who split messages into another ticket"
+                "merged_into" -> "$who merged this into another ticket"
+                "merged_from" -> "$who merged another ticket here"
+                else -> "$who merged tickets"
+            }
+            "block" -> if (action == "unblock") "$who unblocked this player" else "$who blocked this player"
+            "language" -> {
+                val to = data?.optCleanString("to")
+                if (data?.optCleanString("by") == "discord_locale" && to != null) "Language set to $to from Discord"
+                else if (to != null) "Language set to $to"
+                else "Language updated"
+            }
+            "request" -> {
+                val kindLabel = data?.optCleanString("kind")?.let { DiagnosticRequestKind.fromWire(it)?.label ?: it.replace('_', ' ') } ?: "files"
+                when (action) {
+                    "declined" -> "Player declined request for $kindLabel"
+                    "fulfilled" -> "$kindLabel received"
+                    else -> "Requested $kindLabel"
+                }
+            }
+            "held_reply" -> {
+                val reason = data?.optCleanString("reason")
+                if (!reason.isNullOrBlank()) "Held $personaName’s reply: $reason" else "Held $personaName’s reply"
+            }
+            "agent_cutoff" -> if (action == "lifted" || data?.optBoolean("lifted", false) == true) {
+                "$personaName cutoff lifted"
+            } else {
+                "$personaName disabled for this player"
+            }
+            "choice" -> when (data?.optCleanString("outcome")) {
+                "same" -> "Player picked same problem"
+                "new" -> "Player picked something new"
+                else -> "Player choice recorded"
+            }
+            "agent_mode" -> {
+                val to = data?.optCleanString("to") ?: data?.optCleanString("mode")
+                if (to != null) "Agent mode changed to $to" else "Agent mode changed"
+            }
+            "kb_gap" -> data?.optCleanString("topic")?.let { "No help article covers: $it" } ?: "Knowledge base gap noted"
+            else -> kind.replace('_', ' ').replaceFirstChar { it.uppercase() }
+        }
+    }
+
+    fun parseMessage(m: JSONObject): TicketMessage {
+        val rawKind = m.optCleanString("author_kind")
+            ?: m.optCleanString("author_type")
+            ?: m.optCleanString("sender_type")
+            ?: m.optCleanString("role")
+        var kind = AuthorKind.fromWire(rawKind)
+        val hasRuleId = !m.optCleanString("rule_id").isNullOrBlank()
+        val isAutoFlag = m.optBoolean("auto", false) || m.optBoolean("is_auto", false) || m.optBoolean("auto_reply", false)
+        if ((kind == AuthorKind.UNKNOWN || kind == AuthorKind.CONTACT) && (isAutoFlag || hasRuleId)) {
+            kind = AuthorKind.AUTO
+        }
+        val authorName = m.optCleanString("author_name")
+            ?: m.optCleanString("sender_name")
+            ?: if (kind == AuthorKind.AUTO) m.optCleanString("rule_name") else null
+        return TicketMessage(
+            id = MessageId(m.optLong("id")),
+            ticketId = TicketId(m.optCleanString("ticket_id") ?: ""),
+            authorKind = kind,
+            authorUserId = if (m.isNull("author_user_id") || !m.has("author_user_id")) null else StaffId(m.optInt("author_user_id")),
+            authorName = authorName,
+            authorAccountName = m.optCleanString("author_account_name"),
+            channel = SupportChannel.fromWire(m.optCleanString("channel")),
+            content = m.optString("content", ""),
+            internal = m.optBoolean("internal", false),
+            toAgent = m.optBoolean("to_agent", false),
+            delivery = m.optCleanString("delivery") ?: "sent",
+            draftState = m.optCleanString("draft_state"),
+            draftActionsJson = m.optJSONObject("draft_actions")?.toString(),
+            awaitingChoice = m.optBoolean("awaiting_choice", false),
+            offersFix = m.optBoolean("offers_fix", false),
+            onDiscord = m.optBoolean("on_discord", false),
+            attachmentIds = m.optJSONArray("attachment_ids").strings().map { AttachmentId(it) },
+            createdAt = m.optInstant("created_at") ?: Instant.EPOCH,
+            queuedAt = m.optInstant("queued_at"),
+            editedAt = m.optInstant("edited_at"),
+            deletedAt = m.optInstant("deleted_at"),
+            flagged = m.optCleanString("flagged"),
+            mergedIntoId = m.optCleanString("merged_into_id")?.let { TicketId(it) },
+        )
+    }
 
     fun parseLinkApproval(a: JSONObject): LinkApprovalItem = LinkApprovalItem(
         id = a.optCleanString("id") ?: "",
