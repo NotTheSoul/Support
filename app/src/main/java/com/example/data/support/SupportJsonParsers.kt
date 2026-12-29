@@ -343,16 +343,51 @@ object SupportJsonParsers {
         val arr = JSONObject(raw).optJSONArray("items") ?: JSONArray()
         return List(arr.length()) { i ->
             val f = arr.getJSONObject(i)
+            val kind = f.optCleanString("kind") ?: f.optCleanString("type") ?: "ticket"
+            val reason = f.optCleanString("reason") ?: f.optCleanString("why") ?: ""
+            val ticketNum = if (f.has("ticket_number") && !f.isNull("ticket_number")) {
+                DisplayNumber(f.optLong("ticket_number"))
+            } else if (f.has("number") && !f.isNull("number")) {
+                DisplayNumber(f.optLong("number"))
+            } else null
+            val host = f.optCleanString("host")
+            val contact = f.optCleanString("contact_name") ?: f.optCleanString("player")
+            val rawTitle = f.optCleanString("title")
+                ?: f.optCleanString("label")
+                ?: f.optCleanString("subject")
+                ?: f.optCleanString("headline")
+                ?: f.optCleanString("summary")
+                ?: f.optCleanString("message")
+                ?: f.optCleanString("text")
+            val humanReason = reason.replace('_', ' ').replaceFirstChar { it.uppercase() }
+            val title = rawTitle ?: when {
+                host != null -> "Approve link: $host"
+                humanReason.isNotBlank() && ticketNum != null -> "$humanReason · $ticketNum"
+                humanReason.isNotBlank() -> humanReason
+                kind.equals("alert", ignoreCase = true) -> "Support alert"
+                ticketNum != null -> "Ticket $ticketNum"
+                else -> kind.replace('_', ' ').replaceFirstChar { it.uppercase() }
+            }
+            val rawSubtitle = f.optCleanString("subtitle")
+                ?: f.optCleanString("detail")
+                ?: f.optCleanString("description")
+                ?: f.optCleanString("body")
+            val subtitle = rawSubtitle ?: listOfNotNull(
+                ticketNum?.toString()?.takeIf { !title.contains(it) },
+                contact,
+                host?.takeIf { !title.contains(it) },
+                humanReason.takeIf { it.isNotBlank() && !title.equals(it, ignoreCase = true) },
+            ).joinToString(" · ")
             FeedEntry(
                 key = f.optCleanString("key") ?: f.optCleanString("id") ?: "$i",
-                kind = f.optCleanString("kind") ?: "ticket",
+                kind = kind,
                 ticketId = f.optCleanString("ticket_id")?.let { TicketId(it) },
-                ticketNumber = if (f.has("ticket_number") && !f.isNull("ticket_number")) DisplayNumber(f.optLong("ticket_number")) else null,
-                title = f.optCleanString("title") ?: f.optCleanString("label") ?: "Update",
-                subtitle = f.optCleanString("subtitle") ?: f.optCleanString("detail") ?: "",
-                reason = f.optCleanString("reason") ?: "",
+                ticketNumber = ticketNum,
+                title = title,
+                subtitle = subtitle,
+                reason = reason,
                 overdue = f.optBoolean("overdue", false),
-                createdAt = f.optInstant("created_at") ?: Instant.EPOCH,
+                createdAt = f.optInstant("created_at") ?: f.optInstant("updated_at") ?: Instant.EPOCH,
                 approvalId = f.optCleanString("approval_id"),
                 issueId = f.optCleanString("issue_id")?.let { TrackerIssueId(it) },
                 incidentId = f.optCleanString("incident_id")?.let { IncidentId(it) },

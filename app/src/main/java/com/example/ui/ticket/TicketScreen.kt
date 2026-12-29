@@ -5,9 +5,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,12 +22,14 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.SmartToy
@@ -59,6 +64,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.core.model.AttachmentInfo
 import com.example.core.model.AuthorKind
 import com.example.core.model.ComposerAudience
@@ -89,7 +95,10 @@ import com.example.ui.components.StatusBadge
 import com.example.ui.components.Tone
 import com.example.ui.components.formatBytes
 import com.example.ui.components.formatRelativeAge
+import com.example.ui.components.priorityLabel
+import com.example.ui.components.statusTone
 import com.example.ui.theme.SupportTheme
+import com.example.ui.triage.TicketLabelsSheet
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
@@ -102,7 +111,7 @@ private sealed interface TicketUiState {
     data class Ready(val detail: TicketDetail) : TicketUiState
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun TicketScreen(
     ticketId: TicketId,
@@ -139,6 +148,8 @@ fun TicketScreen(
     var showMacros by remember { mutableStateOf(false) }
     var showMerge by remember { mutableStateOf(false) }
     var showOwnership by remember { mutableStateOf(false) }
+    var showLabelsSheet by remember { mutableStateOf(false) }
+    var savingLabels by remember { mutableStateOf(false) }
     var showCloseConfirm by remember { mutableStateOf(false) }
     var selectedMessage by remember { mutableStateOf<TicketMessage?>(null) }
     var editingMessage by remember { mutableStateOf<TicketMessage?>(null) }
@@ -286,8 +297,11 @@ fun TicketScreen(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0),
         topBar = {
             TopAppBar(
+                expandedHeight = 48.dp,
+                windowInsets = WindowInsets(0),
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("ticket_back_button")) {
@@ -298,13 +312,13 @@ fun TicketScreen(
                     Column {
                         Text(
                             text = ready?.summary?.number?.toString() ?: "Ticket",
-                            style = MaterialTheme.typography.titleLarge,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             maxLines = 1,
                         )
                         if (ready != null) {
                             Text(
                                 text = ready.summary.subject,
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.labelSmall,
                                 color = SupportTheme.colors.mutedInk,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -415,35 +429,80 @@ fun TicketScreen(
                             .fillMaxSize()
                             .widthIn(max = 760.dp)
                             .align(Alignment.TopCenter),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        // Status + Ownership + Details strip
+                        // Compact Status + Ownership + Tags + Details strip
                         item {
+                            val priorityBadge = priorityLabel(detail.summary.priority)
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                StatusBadge(
-                                    text = detail.summary.status.label,
-                                    tone = when (detail.summary.status) {
-                                        TicketStatus.OPEN -> Tone.SUCCESS
-                                        TicketStatus.PENDING, TicketStatus.ON_HOLD -> Tone.NOTE
-                                        else -> Tone.NEUTRAL
-                                    },
-                                )
-                                StatusBadge(
-                                    text = detail.summary.assigneeName ?: detail.summary.ownership.label,
-                                    tone = if (detail.summary.ownership.wire == "agent") Tone.FROST else Tone.INFO,
-                                    modifier = Modifier.clickable { showOwnership = true },
-                                )
-                                Spacer(Modifier.weight(1f))
+                                FlowRow(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    StatusBadge(
+                                        text = detail.summary.status.label,
+                                        tone = statusTone(detail.summary.status),
+                                        compact = true,
+                                        modifier = if (detail.access.manage) Modifier.clickable { showLabelsSheet = true } else Modifier,
+                                    )
+                                    StatusBadge(
+                                        text = detail.summary.assigneeName ?: detail.summary.ownership.label,
+                                        tone = if (detail.summary.ownership.wire == "agent") Tone.FROST else Tone.INFO,
+                                        compact = true,
+                                        modifier = Modifier.clickable { showOwnership = true },
+                                    )
+                                    if (priorityBadge != null) {
+                                        StatusBadge(
+                                            text = priorityBadge.first,
+                                            tone = priorityBadge.second,
+                                            compact = true,
+                                            modifier = if (detail.access.manage) Modifier.clickable { showLabelsSheet = true } else Modifier,
+                                        )
+                                    }
+                                    if (!detail.summary.category.isNullOrBlank()) {
+                                        StatusBadge(
+                                            text = detail.summary.category.replace('_', ' '),
+                                            tone = Tone.NEUTRAL,
+                                            compact = true,
+                                            modifier = if (detail.access.manage) Modifier.clickable { showLabelsSheet = true } else Modifier,
+                                        )
+                                    }
+                                    detail.summary.tags.forEach { tag ->
+                                        StatusBadge(
+                                            text = "#$tag",
+                                            tone = Tone.NEUTRAL,
+                                            compact = true,
+                                            modifier = if (detail.access.manage) Modifier.clickable { showLabelsSheet = true } else Modifier,
+                                        )
+                                    }
+                                    if (detail.access.manage) {
+                                        StatusBadge(
+                                            text = if (detail.summary.tags.isEmpty()) "+ Tag" else "Edit",
+                                            tone = Tone.INFO,
+                                            icon = Icons.Default.LocalOffer,
+                                            compact = true,
+                                            modifier = Modifier
+                                                .clickable { showLabelsSheet = true }
+                                                .testTag("ticket_edit_labels_button"),
+                                        )
+                                    }
+                                }
                                 TextButton(
                                     onClick = { onOpenDetails(ticketId) },
-                                    modifier = Modifier.heightIn(min = 48.dp).testTag("ticket_details_button"),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(28.dp).testTag("ticket_details_button"),
                                 ) {
-                                    Text("Details >", color = MaterialTheme.colorScheme.primary)
+                                    Text(
+                                        "Details >",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
                                 }
                             }
                         }
@@ -517,18 +576,30 @@ fun TicketScreen(
                     }
 
                     if (!atBottom) {
-                        SmallFloatingActionButton(
+                        Surface(
                             onClick = {
                                 scope.launch {
                                     val count = detail.messages.size
                                     if (count > 0) listState.animateScrollToItem(count)
                                 }
                             },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f),
+                            shadowElevation = 2.dp,
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(16.dp),
+                                .padding(end = 8.dp, bottom = 6.dp)
+                                .size(34.dp)
+                                .testTag("ticket_scroll_bottom_button"),
                         ) {
-                            Icon(Icons.Default.ArrowDownward, contentDescription = "Jump to latest")
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Default.ArrowDownward,
+                                    contentDescription = "Jump to latest",
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -577,6 +648,37 @@ fun TicketScreen(
             onRelease = { scope.launch { repository.releaseTicket(ticketId); loadTicket(false) } },
             onTakeOver = { scope.launch { repository.takeOverTicket(ticketId); loadTicket(false) } },
             onDismiss = { showOwnership = false },
+        )
+    }
+
+    if (ready != null && showLabelsSheet) {
+        TicketLabelsSheet(
+            ticket = ready.summary,
+            saving = savingLabels,
+            onSave = { status, priority, category, tags ->
+                scope.launch {
+                    savingLabels = true
+                    val r = repository.updateTicket(
+                        ticketId,
+                        TicketUpdatePatch(
+                            status = status.takeIf { it != ready.summary.status && it != TicketStatus.UNKNOWN },
+                            priority = priority.takeIf { it != ready.summary.priority },
+                            category = category?.takeIf { it != ready.summary.category },
+                            tags = tags.takeIf { it != ready.summary.tags },
+                        ),
+                    )
+                    savingLabels = false
+                    showLabelsSheet = false
+                    when (r) {
+                        is ApiResult.Ok -> {
+                            loadTicket(markRead = false)
+                            onShowMessage("Updated labels and status.")
+                        }
+                        is ApiResult.Err -> onShowMessage(r.message)
+                    }
+                }
+            },
+            onDismiss = { showLabelsSheet = false },
         )
     }
 
@@ -907,12 +1009,23 @@ private fun MessageBubble(
     }
 
     if (msg.authorKind == AuthorKind.SYSTEM) {
-        Text(
-            text = "${msg.content} · ${timeFmt.format(msg.createdAt)}",
-            style = MaterialTheme.typography.bodySmall,
-            color = SupportTheme.colors.mutedInk,
-            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            SafeDiscordText(
+                content = msg.content,
+                color = SupportTheme.colors.mutedInk,
+                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 17.sp),
+            )
+            Text(
+                text = timeFmt.format(msg.createdAt),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = SupportTheme.colors.mutedInk.copy(alpha = 0.72f),
+            )
+        }
         return
     }
 
@@ -922,42 +1035,50 @@ private fun MessageBubble(
     ) {
         Surface(
             color = bg,
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(14.dp),
             modifier = Modifier
                 .widthIn(max = 520.dp)
-                .fillMaxWidth(if (msg.internal) 1f else 0.88f)
+                .fillMaxWidth(if (msg.internal) 1f else 0.86f)
                 .clickable(role = Role.Button, onClick = onLongOrMenu),
         ) {
             Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     if (msg.internal) {
                         Icon(
                             if (msg.toAgent) Icons.Default.SmartToy else Icons.Default.Lock,
                             contentDescription = null,
                             tint = fg,
-                            modifier = Modifier.size(14.dp),
+                            modifier = Modifier.size(13.dp),
                         )
                     }
                     Text(
                         authorLabel,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 11.sp),
                         color = fg,
                         modifier = Modifier.weight(1f),
                     )
-                    Text(timeFmt.format(msg.createdAt), style = MaterialTheme.typography.labelSmall, color = SupportTheme.colors.mutedInk)
+                    Text(
+                        timeFmt.format(msg.createdAt),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                        color = SupportTheme.colors.mutedInk,
+                    )
                 }
 
                 if (msg.deletedAt != null) {
-                    Text("Message deleted", style = MaterialTheme.typography.bodyMedium, color = SupportTheme.colors.mutedInk)
+                    Text("Message deleted", style = MaterialTheme.typography.bodySmall, color = SupportTheme.colors.mutedInk)
                 } else {
-                    SafeDiscordText(content = msg.content, color = MaterialTheme.colorScheme.onBackground)
+                    SafeDiscordText(
+                        content = msg.content,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp, lineHeight = 18.sp),
+                    )
                 }
 
                 if (msg.internal) {

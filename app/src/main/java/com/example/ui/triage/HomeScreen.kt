@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -106,8 +107,10 @@ fun HomeScreen(
     var feedItems by remember { mutableStateOf<List<FeedEntry>>(emptyList()) }
     var activeIncidentCount by remember { mutableStateOf(0) }
 
-    suspend fun loadHome(isRefresh: Boolean = false) {
-        if (isRefresh) refreshing = true else loading = true
+    suspend fun loadHome(isRefresh: Boolean = false, showIndicator: Boolean = true) {
+        if (isRefresh) {
+            if (showIndicator) refreshing = true
+        } else loading = true
         error = null
         coroutineScope {
             val statusDeferred = if (caps.canAccessMeStatusAndFeed) async { repository.getMyStatus() } else null
@@ -147,7 +150,7 @@ fun HomeScreen(
     LaunchedEffect(Unit) {
         repository.invalidations.collect { sig ->
             if (sig is InvalidationSignal.QueuesAndFeed || sig is InvalidationSignal.Resync || sig is InvalidationSignal.TicketChanged) {
-                loadHome(isRefresh = true)
+                loadHome(isRefresh = true, showIndicator = false)
             }
         }
     }
@@ -161,13 +164,16 @@ fun HomeScreen(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0),
         topBar = {
             TopAppBar(
+                expandedHeight = 48.dp,
+                windowInsets = WindowInsets(0),
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 title = {
                     Text(
                         "Home",
-                        style = MaterialTheme.typography.headlineMedium,
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                         modifier = Modifier.semantics { heading() },
                     )
                 },
@@ -215,8 +221,8 @@ fun HomeScreen(
                     .fillMaxSize()
                     .widthIn(max = 680.dp)
                     .align(Alignment.TopCenter),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (streamState is StreamBannerState.Reconnecting) {
                     item {
@@ -239,12 +245,12 @@ fun HomeScreen(
                         val ticket = nextTicket
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(22.dp),
+                            shape = RoundedCornerShape(18.dp),
                             color = SupportTheme.colors.selectedSurface,
                         ) {
                             Column(
-                                modifier = Modifier.padding(18.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -266,14 +272,14 @@ fun HomeScreen(
                                 if (ticket != null) {
                                     Text(
                                         text = ticket.subject,
-                                        style = MaterialTheme.typography.headlineSmall,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                         color = MaterialTheme.colorScheme.onBackground,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
                                         text = "${ticket.number} · ${ticket.contactName ?: "Player"} · ${formatRelativeAge(now, ticket.updatedAt)} ago",
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        style = MaterialTheme.typography.bodySmall,
                                         color = SupportTheme.colors.mutedInk,
                                     )
                                     Spacer(Modifier.height(2.dp))
@@ -287,7 +293,7 @@ fun HomeScreen(
                                 } else {
                                     Text(
                                         text = "You’re caught up",
-                                        style = MaterialTheme.typography.headlineSmall,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                         color = MaterialTheme.colorScheme.onBackground,
                                     )
                                     Text(

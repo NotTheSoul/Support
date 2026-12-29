@@ -54,6 +54,7 @@ import com.example.core.model.SupportCapabilities
 import com.example.core.model.SupportChannel
 import com.example.core.model.TicketFilter
 import com.example.core.model.TicketOwnership
+import com.example.core.model.TicketStatus
 import com.example.core.model.TicketSummary
 import com.example.ui.components.AvatarInitials
 import com.example.ui.components.InfoBanner
@@ -360,3 +361,136 @@ fun ClaimLimitReachedSheet(
         }
     }
 }
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun TicketLabelsSheet(
+    ticket: TicketSummary,
+    saving: Boolean,
+    onSave: (status: TicketStatus, priority: Int, category: String?, tags: List<String>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var status by remember(ticket.id) { mutableStateOf(ticket.status) }
+    var priority by remember(ticket.id) { mutableStateOf(ticket.priority) }
+    var category by remember(ticket.id) { mutableStateOf(ticket.category.orEmpty()) }
+    var tags by remember(ticket.id) { mutableStateOf(ticket.tags) }
+    var tagDraft by remember { mutableStateOf("") }
+
+    fun addDraftTag() {
+        val cleaned = tagDraft.trim().removePrefix("#").lowercase()
+        if (cleaned.isNotEmpty() && cleaned !in tags) {
+            tags = tags + cleaned
+        }
+        tagDraft = ""
+    }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Labels & status", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
+                    Text(
+                        "${ticket.number} · ${ticket.subject}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SupportTheme.colors.mutedInk,
+                        maxLines = 1,
+                    )
+                }
+                IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Close") }
+            }
+
+            Text("Status", style = MaterialTheme.typography.labelLarge, color = SupportTheme.colors.mutedInk)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf(TicketStatus.OPEN, TicketStatus.PENDING, TicketStatus.ON_HOLD, TicketStatus.RESOLVED, TicketStatus.CLOSED).forEach { st ->
+                    FilterChip(
+                        selected = status == st,
+                        onClick = { status = st },
+                        label = { Text(st.label) },
+                        modifier = Modifier.heightIn(min = 38.dp),
+                    )
+                }
+            }
+
+            Text("Priority", style = MaterialTheme.typography.labelLarge, color = SupportTheme.colors.mutedInk)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf(0 to "Normal", 1 to "Low", 2 to "High", 3 to "Urgent").forEach { (p, label) ->
+                    FilterChip(
+                        selected = priority == p,
+                        onClick = { priority = p },
+                        label = { Text(label) },
+                        modifier = Modifier.heightIn(min = 38.dp),
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = category,
+                onValueChange = { category = it },
+                label = { Text("Category") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("labels_category_input"),
+            )
+
+            Text("Tags", style = MaterialTheme.typography.labelLarge, color = SupportTheme.colors.mutedInk)
+            if (tags.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    tags.forEach { t ->
+                        FilterChip(
+                            selected = true,
+                            onClick = { tags = tags.filterNot { it == t } },
+                            label = { Text("#$t") },
+                            trailingIcon = { Icon(Icons.Default.Close, contentDescription = "Remove $t", modifier = Modifier.size(14.dp)) },
+                            modifier = Modifier.heightIn(min = 36.dp),
+                        )
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = tagDraft,
+                    onValueChange = { tagDraft = it },
+                    placeholder = { Text("Add a tag (e.g. crash, 1.21)") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f).testTag("labels_new_tag_input"),
+                )
+                SecondaryPillButton(
+                    text = "Add",
+                    enabled = tagDraft.trim().removePrefix("#").isNotEmpty(),
+                    onClick = { addDraftTag() },
+                    testTag = "labels_add_tag_button",
+                )
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SecondaryPillButton(
+                    text = "Cancel",
+                    enabled = !saving,
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f),
+                )
+                PrimaryPillButton(
+                    text = if (saving) "Saving…" else "Save labels",
+                    enabled = !saving,
+                    onClick = {
+                        if (tagDraft.trim().removePrefix("#").isNotEmpty()) addDraftTag()
+                        onSave(status, priority, category.trim().ifBlank { null }, tags)
+                    },
+                    testTag = "labels_save_button",
+                    modifier = Modifier.weight(1.3f),
+                )
+            }
+        }
+    }
+}
+

@@ -1,6 +1,7 @@
 package com.example.ui.settings
 
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -49,16 +50,25 @@ fun MoreScreen(
 ) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0),
         topBar = {
             TopAppBar(
+                expandedHeight = 48.dp,
+                windowInsets = WindowInsets(0),
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                title = { Text("More", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { heading() }) },
+                title = {
+                    Text(
+                        "More",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold),
+                        modifier = Modifier.semantics { heading() },
+                    )
+                },
             )
         },
     ) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding).widthIn(max = 680.dp),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
         ) {
             if (caps.hasFullQueue || caps.isSupportDev || caps.canReadTracker) {
                 item { SectionHeader("Investigate") }

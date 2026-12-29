@@ -6,22 +6,26 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -41,7 +45,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -50,18 +53,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.core.model.ComposerAudience
 import com.example.core.model.StagedDraft
 import com.example.core.model.StagedImage
 import com.example.core.model.TicketDetail
 import com.example.core.model.TicketOwnership
-import com.example.ui.components.InfoBanner
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.Tone
 import com.example.ui.theme.SupportTheme
@@ -138,21 +142,21 @@ fun TicketComposer(
         codePoints <= MAX_CODE_POINTS &&
         (draft.text.isNotBlank() || draft.stagedImages.any { it.uploadedId != null })
 
-    val (audienceBg, audienceFg) = when (audience) {
-        ComposerAudience.REPLY -> SupportTheme.colors.selectedSurface to SupportTheme.colors.selectedInk
-        ComposerAudience.NOTE -> SupportTheme.colors.noteSurface to SupportTheme.colors.noteInk
-        ComposerAudience.WHISPER -> SupportTheme.colors.frostSurface to SupportTheme.colors.frostInk
+    val accentColor = when (audience) {
+        ComposerAudience.NOTE -> SupportTheme.colors.noteInk
+        ComposerAudience.WHISPER -> SupportTheme.colors.frostInk
+        ComposerAudience.REPLY -> MaterialTheme.colorScheme.primary
     }
 
-    val playerLabel = detail.contact?.displayName ?: "the player"
+    val playerLabel = detail.contact?.displayName ?: "player"
     val audienceHint = when (audience) {
         ComposerAudience.REPLY -> if (detail.summary.ownership == TicketOwnership.UP_FOR_GRABS && detail.access.manage) {
-            "$playerLabel can see this · Replying claims this ticket"
+            "$playerLabel sees · claims"
         } else {
-            "$playerLabel can see this"
+            "$playerLabel sees"
         }
-        ComposerAudience.NOTE -> "Staff only · Hidden from $playerLabel"
-        ComposerAudience.WHISPER -> "${detail.personaName} and staff · Hidden from $playerLabel"
+        ComposerAudience.NOTE -> "Staff only"
+        ComposerAudience.WHISPER -> "${detail.personaName} + staff"
     }
 
     Surface(
@@ -160,21 +164,21 @@ fun TicketComposer(
         tonalElevation = 1.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .imePadding()
-            .navigationBarsPadding(),
+            .imePadding(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             HorizontalDivider(color = SupportTheme.colors.divider)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                // Audience selector bar (Reply / Note / Whisper)
+                // Compact top row: audience tabs + concise visibility indicator + counter (only when typing)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     allowedAudiences.forEach { aud ->
                         val selected = aud == audience
@@ -194,33 +198,48 @@ fun TicketComposer(
 
                         Row(
                             modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(14.dp))
+                                .height(30.dp)
+                                .clip(RoundedCornerShape(10.dp))
                                 .background(bg)
                                 .clickable(role = Role.Tab) { onSelectAudience(aud) }
                                 .testTag("composer_tab_${aud.name.lowercase()}")
-                                .padding(horizontal = 8.dp),
+                                .padding(horizontal = 9.dp),
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(5.dp))
+                            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(13.dp))
+                            Spacer(Modifier.width(4.dp))
                             Text(
                                 text = aud.label,
-                                style = MaterialTheme.typography.labelLarge,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    fontSize = 11.5.sp,
+                                ),
                                 color = fg,
                                 maxLines = 1,
                             )
                         }
                     }
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = if (codePoints > 0) "$audienceHint · $codePoints" else audienceHint,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                        color = when {
+                            codePoints > MAX_CODE_POINTS -> SupportTheme.colors.dangerInk
+                            audience == ComposerAudience.NOTE -> SupportTheme.colors.noteInk
+                            audience == ComposerAudience.WHISPER -> SupportTheme.colors.frostInk
+                            else -> SupportTheme.colors.mutedInk
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
 
-                // Staged images strip
+                // Staged images strip (only shown when images attached)
                 if (draft.stagedImages.isNotEmpty()) {
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         draft.stagedImages.forEach { img ->
                             StatusBadge(
@@ -234,58 +253,102 @@ fun TicketComposer(
                                     img.uploading -> Tone.NOTE
                                     else -> Tone.INFO
                                 },
+                                compact = true,
                                 modifier = Modifier.clickable { onRemoveImage(img.localId) },
                             )
                         }
                     }
                 }
 
-                // Text field with explicit written audience hint inside supporting text
-                OutlinedTextField(
-                    value = draft.text,
-                    onValueChange = onTextChange,
-                    placeholder = {
-                        Text(
-                            when (audience) {
-                                ComposerAudience.REPLY -> "Write a reply…"
-                                ComposerAudience.NOTE -> "Add an internal note…"
-                                ComposerAudience.WHISPER -> "Guide ${detail.personaName}…"
-                            },
-                        )
-                    },
-                    supportingText = {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = audienceHint,
-                                color = if (audience == ComposerAudience.NOTE) SupportTheme.colors.noteInk else SupportTheme.colors.mutedInk,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                text = "$codePoints/$MAX_CODE_POINTS",
-                                color = if (codePoints > MAX_CODE_POINTS) SupportTheme.colors.dangerInk else SupportTheme.colors.mutedInk,
-                            )
-                        }
-                    },
-                    maxLines = 5,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("composer_text_input"),
-                )
-
-                // Tool row + labeled send pill
+                // Compact inline input + send pill
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (audience == ComposerAudience.REPLY && detail.access.manage) {
-                        IconButton(
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 38.dp, max = 112.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(SupportTheme.colors.surfaceAlt)
+                            .border(
+                                width = 1.dp,
+                                color = if (draft.text.isNotEmpty()) accentColor.copy(alpha = 0.45f) else SupportTheme.colors.divider,
+                                shape = RoundedCornerShape(14.dp),
+                            )
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (draft.text.isEmpty()) {
+                            Text(
+                                text = when (audience) {
+                                    ComposerAudience.REPLY -> "Reply to $playerLabel…"
+                                    ComposerAudience.NOTE -> "Add internal note…"
+                                    ComposerAudience.WHISPER -> "Guide ${detail.personaName}…"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = SupportTheme.colors.mutedInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        BasicTextField(
+                            value = draft.text,
+                            onValueChange = onTextChange,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                color = MaterialTheme.colorScheme.onBackground,
+                                lineHeight = 19.sp,
+                            ),
+                            cursorBrush = SolidColor(accentColor),
+                            maxLines = 4,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("composer_text_input"),
+                        )
+                    }
+
+                    val sendLabel = when {
+                        sending -> "…"
+                        audience == ComposerAudience.REPLY && detail.summary.ownership == TicketOwnership.UP_FOR_GRABS && detail.access.manage -> "Claim"
+                        else -> audience.buttonLabel
+                    }
+                    Button(
+                        onClick = onSend,
+                        enabled = canSend,
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                        modifier = Modifier
+                            .height(38.dp)
+                            .testTag("composer_send_button"),
+                    ) {
+                        if (sending) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = Color.White)
+                        } else {
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(14.dp))
+                        }
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = sendLabel,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                // Ultra-compact tools row shown only for public replies when staff can manage
+                if (audience == ComposerAudience.REPLY && detail.access.manage) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(30.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        CompactComposerTool(
+                            icon = Icons.Default.AttachFile,
+                            label = "Image",
                             onClick = {
                                 if (draft.stagedImages.size >= MAX_IMAGES) {
                                     onError("Maximum $MAX_IMAGES images per message.")
@@ -295,63 +358,74 @@ fun TicketComposer(
                                     )
                                 }
                             },
-                            modifier = Modifier.testTag("composer_attach_button"),
-                        ) {
-                            Icon(Icons.Default.AttachFile, contentDescription = "Attach image")
-                        }
-                        IconButton(
+                            testTag = "composer_attach_button",
+                        )
+                        CompactComposerTool(
+                            icon = Icons.Default.Bolt,
+                            label = "Macro",
                             onClick = onOpenMacros,
-                            modifier = Modifier.testTag("composer_macro_button"),
-                        ) {
-                            Icon(Icons.Default.Bolt, contentDescription = "Insert macro")
-                        }
-                        IconButton(
+                            testTag = "composer_macro_button",
+                        )
+                        CompactComposerTool(
+                            icon = Icons.Default.NoteAdd,
+                            label = "Files",
                             onClick = onOpenRequestFiles,
-                            modifier = Modifier.testTag("composer_request_files_button"),
+                            testTag = "composer_request_files_button",
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Row(
+                            modifier = Modifier
+                                .height(28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(role = Role.Button, onClick = onOpenSendOptions)
+                                .testTag("composer_send_options_button")
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            Icon(Icons.Default.NoteAdd, contentDescription = "Request diagnostic files")
-                        }
-                    }
-                    Spacer(Modifier.weight(1f))
-                    val sendLabel = when {
-                        sending -> "Sending…"
-                        audience == ComposerAudience.REPLY && detail.summary.ownership == TicketOwnership.UP_FOR_GRABS && detail.access.manage -> "Reply & claim"
-                        else -> audience.buttonLabel
-                    }
-                    Button(
-                        onClick = onSend,
-                        enabled = canSend,
-                        shape = RoundedCornerShape(24.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = when (audience) {
-                                ComposerAudience.NOTE -> SupportTheme.colors.noteInk
-                                ComposerAudience.WHISPER -> SupportTheme.colors.frostInk
-                                ComposerAudience.REPLY -> MaterialTheme.colorScheme.primary
-                            },
-                        ),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("composer_send_button"),
-                    ) {
-                        if (sending) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
-                        } else {
-                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
-                        }
-                        Spacer(Modifier.width(6.dp))
-                        Text(sendLabel, maxLines = 1)
-                    }
-                    if (audience == ComposerAudience.REPLY && detail.access.manage) {
-                        IconButton(
-                            onClick = onOpenSendOptions,
-                            modifier = Modifier.testTag("composer_send_options_button"),
-                        ) {
-                            Icon(Icons.Default.ExpandMore, contentDescription = "More send options")
+                            Text(
+                                "Options",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                color = SupportTheme.colors.mutedInk,
+                            )
+                            Icon(
+                                Icons.Default.ExpandMore,
+                                contentDescription = "More send options",
+                                tint = SupportTheme.colors.mutedInk,
+                                modifier = Modifier.size(14.dp),
+                            )
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CompactComposerTool(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    testTag: String,
+) {
+    Row(
+        modifier = Modifier
+            .height(28.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .testTag(testTag)
+            .padding(horizontal = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(icon, contentDescription = label, tint = SupportTheme.colors.mutedInk, modifier = Modifier.size(15.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+            color = SupportTheme.colors.mutedInk,
+            maxLines = 1,
+        )
     }
 }
 
@@ -373,7 +447,7 @@ fun SendOptionsSheet(
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Send options", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))

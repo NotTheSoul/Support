@@ -3,9 +3,12 @@ package com.example.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -23,12 +27,14 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Inbox
+import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -39,23 +45,37 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.core.model.DiscordText
-import com.example.core.model.DiscordToken
+import com.example.core.model.MarkdownBlock
+import com.example.core.model.MarkdownSpan
+import com.example.core.model.TicketOwnership
+import com.example.core.model.TicketStatus
 import com.example.core.model.TicketSummary
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.SupportTheme
 import java.time.Duration
 import java.time.Instant
@@ -82,21 +102,35 @@ fun StatusBadge(
     text: String,
     tone: Tone = Tone.NEUTRAL,
     icon: ImageVector? = null,
+    compact: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val (bg, fg) = toneColors(tone)
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(9.dp))
+            .clip(RoundedCornerShape(if (compact) 6.dp else 8.dp))
             .background(bg)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(
+                horizontal = if (compact) 6.dp else 8.dp,
+                vertical = if (compact) 2.dp else 3.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
+            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(if (compact) 11.dp else 13.dp))
         }
-        Text(text = text, style = MaterialTheme.typography.labelSmall, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            text = text,
+            style = if (compact) {
+                MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium)
+            } else {
+                MaterialTheme.typography.labelSmall
+            },
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -114,27 +148,29 @@ fun InfoBanner(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(bg)
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (icon != null) {
-                Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(18.dp))
-            }
-            if (!title.isNullOrBlank()) {
-                Text(title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = fg)
+        if (icon != null || !title.isNullOrBlank()) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (icon != null) {
+                    Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
+                }
+                if (!title.isNullOrBlank()) {
+                    Text(title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = fg)
+                }
             }
         }
-        Text(text, style = MaterialTheme.typography.bodyMedium, color = fg)
+        Text(text, style = MaterialTheme.typography.bodySmall, color = fg)
         if (actionLabel != null && onAction != null) {
             TextButton(
                 onClick = onAction,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                modifier = Modifier.heightIn(min = 48.dp),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                modifier = Modifier.heightIn(min = 36.dp),
             ) {
-                Text(actionLabel, color = fg, fontWeight = FontWeight.SemiBold)
+                Text(actionLabel, style = MaterialTheme.typography.labelMedium, color = fg, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -150,7 +186,7 @@ fun SectionHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(top = 18.dp, bottom = 6.dp),
+            .padding(top = 10.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -162,9 +198,10 @@ fun SectionHeader(
         if (actionLabel != null && onAction != null) {
             TextButton(
                 onClick = onAction,
-                modifier = Modifier.heightIn(min = 48.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                modifier = Modifier.heightIn(min = 36.dp),
             ) {
-                Text(actionLabel, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                Text(actionLabel, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             }
         }
     }
@@ -185,35 +222,47 @@ fun SettingsListRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 60.dp)
+                .heightIn(min = 52.dp)
                 .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
                 .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
-                .padding(vertical = 10.dp),
+                .padding(vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (icon != null) {
                 val (bg, fg) = toneColors(tone)
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(13.dp))
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
                         .background(bg),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(20.dp))
+                    Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(18.dp))
                 }
             }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = MaterialTheme.colorScheme.onBackground)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 if (!subtitle.isNullOrBlank()) {
-                    Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = SupportTheme.colors.mutedInk)
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SupportTheme.colors.mutedInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
             if (trailing != null) {
                 trailing()
             } else if (onClick != null) {
-                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = SupportTheme.colors.mutedInk, modifier = Modifier.size(20.dp))
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = SupportTheme.colors.mutedInk, modifier = Modifier.size(18.dp))
             }
         }
         if (showDivider) {
@@ -226,7 +275,7 @@ fun SettingsListRow(
 fun AvatarInitials(
     name: String?,
     tone: Tone = Tone.INFO,
-    sizeDp: Int = 40,
+    sizeDp: Int = 34,
 ) {
     val (bg, fg) = toneColors(tone)
     val initials = remember(name) {
@@ -244,81 +293,155 @@ fun AvatarInitials(
             .background(bg),
         contentAlignment = Alignment.Center,
     ) {
-        Text(initials, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = fg)
+        Text(
+            initials,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.Bold,
+                fontSize = if (sizeDp <= 32) 11.sp else 12.sp,
+            ),
+            color = fg,
+        )
     }
 }
 
+fun statusTone(status: TicketStatus): Tone = when (status) {
+    TicketStatus.OPEN -> Tone.SUCCESS
+    TicketStatus.PENDING, TicketStatus.ON_HOLD -> Tone.NOTE
+    TicketStatus.RESOLVED -> Tone.INFO
+    TicketStatus.CLOSED, TicketStatus.UNKNOWN -> Tone.NEUTRAL
+}
+
+fun priorityLabel(priority: Int): Pair<String, Tone>? = when {
+    priority >= 3 -> "Urgent" to Tone.DANGER
+    priority == 2 -> "High" to Tone.NOTE
+    priority == 1 -> "Low" to Tone.NEUTRAL
+    else -> null
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TicketListRow(
     ticket: TicketSummary,
     now: Instant,
     selected: Boolean = false,
+    onEditLabels: (() -> Unit)? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val bg = if (selected) SupportTheme.colors.selectedSurface else Color.Transparent
+    val priorityBadge = priorityLabel(ticket.priority)
+    val ownerBadge: Pair<String, Tone> = when {
+        ticket.escalatedAt != null -> "Escalated" to Tone.FROST
+        ticket.ownership == TicketOwnership.AGENT -> "Frost" to Tone.FROST
+        ticket.ownership == TicketOwnership.UP_FOR_GRABS -> "Unclaimed" to Tone.NEUTRAL
+        !ticket.assigneeName.isNullOrBlank() -> ticket.assigneeName to Tone.INFO
+        else -> ticket.ownership.label to Tone.INFO
+    }
+
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(bg)
                 .clickable(role = Role.Button, onClick = onClick)
-                .heightIn(min = 72.dp)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(start = 12.dp, end = if (onEditLabels != null) 4.dp else 12.dp, top = 7.dp, bottom = 7.dp),
             verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            AvatarInitials(
-                name = ticket.contactName ?: ticket.number.toString(),
-                tone = when {
-                    ticket.escalatedAt != null -> Tone.FROST
-                    ticket.ownership.wire == "agent" -> Tone.FROST
-                    ticket.unreachable -> Tone.DANGER
-                    else -> Tone.INFO
-                },
-            )
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    text = ticket.subject,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = if (ticket.unread) FontWeight.SemiBold else FontWeight.Medium,
-                    ),
-                    color = MaterialTheme.colorScheme.onBackground,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+            Box(modifier = Modifier.padding(top = 2.dp)) {
+                AvatarInitials(
+                    name = ticket.contactName ?: ticket.number.toString(),
+                    sizeDp = 32,
+                    tone = when {
+                        ticket.escalatedAt != null || ticket.ownership == TicketOwnership.AGENT -> Tone.FROST
+                        ticket.unreachable -> Tone.DANGER
+                        else -> Tone.INFO
+                    },
                 )
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                // Title + age + unread dot on one crisp row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = ticket.subject,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = if (ticket.unread) FontWeight.SemiBold else FontWeight.Medium,
+                            lineHeight = 18.sp,
+                        ),
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (ticket.unread) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary),
+                        )
+                    }
+                    Text(
+                        text = formatRelativeAge(now, ticket.upForGrabsSince ?: ticket.updatedAt),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        color = SupportTheme.colors.mutedInk,
+                    )
+                }
+
+                // Meta line
                 Text(
                     text = "${ticket.number} · ${ticket.contactName ?: "Player"} · ${ticket.source.label}",
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
                     color = SupportTheme.colors.mutedInk,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+
+                // Compact tags / status / owner / category / priority strip
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier.padding(top = 1.dp),
+                ) {
+                    StatusBadge(ticket.status.label, statusTone(ticket.status), compact = true)
+                    StatusBadge(ownerBadge.first, ownerBadge.second, compact = true)
+                    if (priorityBadge != null) {
+                        StatusBadge(priorityBadge.first, priorityBadge.second, compact = true)
+                    }
+                    if (!ticket.category.isNullOrBlank()) {
+                        StatusBadge(ticket.category.replace('_', ' '), Tone.NEUTRAL, compact = true)
+                    }
                     when {
-                        ticket.playerSaysSolved -> StatusBadge("Player says solved", Tone.SUCCESS)
-                        ticket.unreachable -> StatusBadge("Unreachable", Tone.DANGER)
-                        ticket.hasDraftReady -> StatusBadge("Draft ready", Tone.FROST)
-                        ticket.handoverRequests.isNotEmpty() -> StatusBadge("Handover requested", Tone.NOTE)
-                        ticket.escalatedAt != null -> StatusBadge("Escalated", Tone.FROST)
+                        ticket.playerSaysSolved -> StatusBadge("Solved?", Tone.SUCCESS, compact = true)
+                        ticket.unreachable -> StatusBadge("Unreachable", Tone.DANGER, compact = true)
+                        ticket.hasDraftReady -> StatusBadge("Draft", Tone.FROST, compact = true)
+                        ticket.handoverRequests.isNotEmpty() -> StatusBadge("Handover", Tone.NOTE, compact = true)
                         ticket.releasesAt != null && Duration.between(now, ticket.releasesAt).toHours() <= 2 -> {
-                            StatusBadge("Releases ${formatRelativeFuture(now, ticket.releasesAt)}", Tone.NOTE)
+                            StatusBadge("Rel. ${formatRelativeFuture(now, ticket.releasesAt)}", Tone.NOTE, compact = true)
                         }
+                    }
+                    ticket.tags.take(3).forEach { tag ->
+                        StatusBadge("#$tag", Tone.NEUTRAL, compact = true)
+                    }
+                    if (ticket.tags.size > 3) {
+                        StatusBadge("+${ticket.tags.size - 3}", Tone.NEUTRAL, compact = true)
                     }
                 }
             }
-            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = formatRelativeAge(now, ticket.upForGrabsSince ?: ticket.updatedAt),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = SupportTheme.colors.mutedInk,
-                )
-                if (ticket.unread) {
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary),
+            if (onEditLabels != null) {
+                IconButton(
+                    onClick = onEditLabels,
+                    modifier = Modifier.testTag("ticket_row_labels_${ticket.number.value}"),
+                ) {
+                    Icon(
+                        Icons.Default.LocalOffer,
+                        contentDescription = "Edit tags and status",
+                        tint = SupportTheme.colors.mutedInk,
+                        modifier = Modifier.size(16.dp),
                     )
                 }
             }
@@ -334,29 +457,29 @@ fun SkeletonTicketList(count: Int = 6, modifier: Modifier = Modifier) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 72.dp)
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    .heightIn(min = 58.dp)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(32.dp)
                         .clip(CircleShape)
                         .background(SupportTheme.colors.selectedSurface),
                 )
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth((0.88f - (idx % 3) * 0.12f))
-                            .height(14.dp)
+                            .fillMaxWidth((0.86f - (idx % 3) * 0.12f))
+                            .height(12.dp)
                             .clip(RoundedCornerShape(6.dp))
                             .background(SupportTheme.colors.divider),
                     )
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(0.55f)
-                            .height(11.dp)
+                            .fillMaxWidth(0.50f)
+                            .height(10.dp)
                             .clip(RoundedCornerShape(6.dp))
                             .background(SupportTheme.colors.surfaceAlt),
                     )
@@ -383,20 +506,20 @@ fun EmptyOrErrorPane(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 40.dp),
+            .padding(horizontal = 24.dp, vertical = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Box(
             modifier = Modifier
-                .size(64.dp)
-                .clip(RoundedCornerShape(20.dp))
+                .size(56.dp)
+                .clip(RoundedCornerShape(18.dp))
                 .background(bg),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(32.dp))
+            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(28.dp))
         }
-        Text(title, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
+        Text(title, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
         Text(
             subtitle,
             style = MaterialTheme.typography.bodyMedium,
@@ -406,8 +529,8 @@ fun EmptyOrErrorPane(
         if (primaryLabel != null && onPrimary != null) {
             Button(
                 onClick = onPrimary,
-                shape = RoundedCornerShape(28.dp),
-                modifier = Modifier.heightIn(min = 48.dp).fillMaxWidth(0.75f),
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.heightIn(min = 44.dp).fillMaxWidth(0.75f),
             ) {
                 Text(primaryLabel)
             }
@@ -415,8 +538,8 @@ fun EmptyOrErrorPane(
         if (secondaryLabel != null && onSecondary != null) {
             OutlinedButton(
                 onClick = onSecondary,
-                shape = RoundedCornerShape(28.dp),
-                modifier = Modifier.heightIn(min = 48.dp),
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.heightIn(min = 44.dp),
             ) {
                 Text(secondaryLabel)
             }
@@ -472,14 +595,14 @@ fun PrimaryPillButton(
         onClick = onClick,
         enabled = enabled,
         colors = colors,
-        shape = RoundedCornerShape(28.dp),
+        shape = RoundedCornerShape(24.dp),
         modifier = modifier
-            .heightIn(min = 48.dp)
+            .heightIn(min = 44.dp)
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier),
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
+            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
         }
         Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
@@ -496,9 +619,9 @@ fun SecondaryPillButton(
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
-        shape = RoundedCornerShape(28.dp),
+        shape = RoundedCornerShape(24.dp),
         modifier = modifier
-            .heightIn(min = 48.dp)
+            .heightIn(min = 44.dp)
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier),
     ) {
         Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -519,11 +642,11 @@ fun FieldDisplayBox(
             .border(1.dp, SupportTheme.colors.divider, RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.background)
             .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = SupportTheme.colors.mutedInk)
-        Text(value, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onBackground)
+        Text(value, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onBackground)
     }
 }
 
@@ -532,43 +655,174 @@ fun SafeDiscordText(
     content: String,
     color: Color = MaterialTheme.colorScheme.onBackground,
     linkColor: Color = MaterialTheme.colorScheme.primary,
+    style: TextStyle = MaterialTheme.typography.bodyMedium,
     onLinkClick: ((String) -> Unit)? = null,
 ) {
-    val tokens = remember(content) { DiscordText.tokenize(content) }
-    val annotated = remember(tokens, color, linkColor) {
-        buildAnnotatedString {
-            for (token in tokens) {
-                when (token) {
-                    is DiscordToken.Text -> withStyle(SpanStyle(color = color)) { append(token.text) }
-                    is DiscordToken.Link -> {
-                        val host = DiscordText.hostOf(token.url) ?: "link"
-                        withStyle(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)) {
-                            append(token.url)
-                        }
-                        if (token.url.length > 60) {
-                            withStyle(SpanStyle(color = color.copy(alpha = 0.7f))) { append(" ($host)") }
+    val uriHandler = LocalUriHandler.current
+    val codeBg = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f)
+    val quoteBarColor = SupportTheme.colors.mutedInk.copy(alpha = 0.55f)
+    val blocks = remember(content) { DiscordText.parseMarkdownBlocks(content) }
+
+    SelectionContainer {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            blocks.forEach { block ->
+                when (block) {
+                    is MarkdownBlock.CodeBlock -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(codeBg)
+                                .border(0.5.dp, SupportTheme.colors.divider, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                if (!block.language.isNullOrBlank()) {
+                                    Text(
+                                        text = block.language,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = SupportTheme.colors.mutedInk,
+                                    )
+                                }
+                                Text(
+                                    text = block.code,
+                                    style = style.copy(
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.sp,
+                                    ),
+                                    color = color,
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                )
+                            }
                         }
                     }
-                    is DiscordToken.UserMention -> withStyle(SpanStyle(color = linkColor, fontWeight = FontWeight.Medium)) { append("@user-${token.id.takeLast(4)}") }
-                    is DiscordToken.RoleMention -> withStyle(SpanStyle(color = linkColor, fontWeight = FontWeight.Medium)) { append("@role") }
-                    is DiscordToken.ChannelMention -> withStyle(SpanStyle(color = linkColor, fontWeight = FontWeight.Medium)) { append("#channel") }
-                    is DiscordToken.Emoji -> append(":${token.name}:")
-                    is DiscordToken.Timestamp -> {
-                        val fmt = DateTimeFormatter.ofPattern("MMM d, HH:mm").withZone(ZoneId.systemDefault())
-                        append(fmt.format(Instant.ofEpochSecond(token.epochSeconds)))
+
+                    is MarkdownBlock.Heading -> {
+                        val sizeSp = when (block.level) {
+                            1 -> style.fontSize * 1.18f
+                            2 -> style.fontSize * 1.10f
+                            else -> style.fontSize * 1.03f
+                        }
+                        val annotated = remember(block.spans, color, linkColor, codeBg) {
+                            buildMarkdownAnnotated(block.spans, color, linkColor, codeBg, uriHandler::openUri, onLinkClick)
+                        }
+                        Text(
+                            text = annotated,
+                            style = style.copy(fontSize = sizeSp, fontWeight = FontWeight.Bold),
+                        )
+                    }
+
+                    is MarkdownBlock.Quote -> {
+                        val annotated = remember(block.spans, color, linkColor, codeBg) {
+                            buildMarkdownAnnotated(block.spans, color.copy(alpha = 0.88f), linkColor, codeBg, uriHandler::openUri, onLinkClick)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .drawBehind {
+                                    drawLine(
+                                        color = quoteBarColor,
+                                        start = Offset(2.dp.toPx(), 2.dp.toPx()),
+                                        end = Offset(2.dp.toPx(), size.height - 2.dp.toPx()),
+                                        strokeWidth = 2.5.dp.toPx(),
+                                    )
+                                }
+                                .padding(start = 10.dp, top = 1.dp, bottom = 1.dp),
+                        ) {
+                            Text(text = annotated, style = style)
+                        }
+                    }
+
+                    is MarkdownBlock.BulletItem -> {
+                        val annotated = remember(block.spans, color, linkColor, codeBg) {
+                            buildMarkdownAnnotated(block.spans, color, linkColor, codeBg, uriHandler::openUri, onLinkClick)
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Text("•", style = style.copy(fontWeight = FontWeight.Bold), color = color)
+                            Text(text = annotated, style = style, modifier = Modifier.weight(1f))
+                        }
+                    }
+
+                    is MarkdownBlock.Paragraph -> {
+                        val annotated = remember(block.spans, color, linkColor, codeBg) {
+                            buildMarkdownAnnotated(block.spans, color, linkColor, codeBg, uriHandler::openUri, onLinkClick)
+                        }
+                        Text(text = annotated, style = style)
                     }
                 }
             }
         }
     }
-    SelectionContainer {
-        Text(
-            text = annotated,
-            style = MaterialTheme.typography.bodyLarge,
-            modifier = if (onLinkClick != null) {
-                Modifier
-            } else Modifier,
-        )
+}
+
+private fun buildMarkdownAnnotated(
+    spans: List<MarkdownSpan>,
+    baseColor: Color,
+    linkColor: Color,
+    codeBg: Color,
+    openUri: (String) -> Unit,
+    onLinkClick: ((String) -> Unit)?,
+): AnnotatedString = buildAnnotatedString {
+    val timeFmt = DateTimeFormatter.ofPattern("MMM d, HH:mm").withZone(ZoneId.systemDefault())
+    for (span in spans) {
+        when (span) {
+            is MarkdownSpan.StyledText -> {
+                val deco = when {
+                    span.underline && span.strikethrough -> TextDecoration.combine(listOf(TextDecoration.Underline, TextDecoration.LineThrough))
+                    span.underline -> TextDecoration.Underline
+                    span.strikethrough -> TextDecoration.LineThrough
+                    else -> TextDecoration.None
+                }
+                withStyle(
+                    SpanStyle(
+                        color = baseColor,
+                        fontWeight = if (span.bold) FontWeight.Bold else null,
+                        fontStyle = if (span.italic) FontStyle.Italic else null,
+                        textDecoration = deco,
+                        fontFamily = if (span.code) JetBrainsMonoFontFamily else null,
+                        background = if (span.code) codeBg else Color.Unspecified,
+                    ),
+                ) {
+                    append(span.text)
+                }
+            }
+
+            is MarkdownSpan.Link -> {
+                val safe = DiscordText.isSafeExternalUrl(span.url)
+                if (safe) {
+                    val linkStyle = TextLinkStyles(
+                        style = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
+                    )
+                    withLink(
+                        LinkAnnotation.Url(
+                            url = span.url,
+                            styles = linkStyle,
+                            linkInteractionListener = {
+                                if (onLinkClick != null) onLinkClick(span.url)
+                                else runCatching { openUri(span.url) }
+                            },
+                        ),
+                    ) {
+                        append(span.label)
+                    }
+                } else {
+                    withStyle(SpanStyle(color = baseColor)) { append(span.label) }
+                }
+            }
+
+            is MarkdownSpan.Mention -> {
+                withStyle(SpanStyle(color = linkColor, fontWeight = FontWeight.Medium)) {
+                    append(span.display)
+                }
+            }
+
+            is MarkdownSpan.Emoji -> append(":${span.name}:")
+            is MarkdownSpan.Timestamp -> append(timeFmt.format(Instant.ofEpochSecond(span.epochSeconds)))
+        }
     }
 }
 
@@ -582,9 +836,9 @@ fun TonalPanel(
     Surface(
         modifier = modifier.fillMaxWidth(),
         color = bg,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
     ) {
-        Box(modifier = Modifier.padding(16.dp)) { content() }
+        Box(modifier = Modifier.padding(14.dp)) { content() }
     }
 }
 

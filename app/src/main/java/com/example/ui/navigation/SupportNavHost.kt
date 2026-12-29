@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -56,6 +57,7 @@ import com.example.core.model.QueueView
 import com.example.core.model.ReviewId
 import com.example.core.model.RootTab
 import com.example.core.model.SupportCapabilities
+import com.example.core.model.TicketFilter
 import com.example.core.model.TicketId
 import com.example.core.model.TrackerIssueId
 import com.example.core.session.AuthState
@@ -114,6 +116,7 @@ fun PolyfrostSupportRoot(
     val selectedEnv by viewModel.selectedEnvironment.collectAsStateWithLifecycle()
     val appearanceMode by viewModel.appearanceMode.collectAsStateWithLifecycle()
     val streamState by viewModel.streamState.collectAsStateWithLifecycle()
+    val queueFilter by viewModel.queueFilter.collectAsStateWithLifecycle()
     val browserUrl by viewModel.launchBrowserUrl.collectAsStateWithLifecycle()
     val snackbarMsg by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val pendingDeepLink by viewModel.pendingDeepLinkTicket.collectAsStateWithLifecycle()
@@ -134,12 +137,15 @@ fun PolyfrostSupportRoot(
                     container = container,
                     appearanceMode = appearanceMode,
                     streamState = streamState,
+                    queueFilter = queueFilter,
                     pendingDeepLink = pendingDeepLink,
                     snackbarMsg = snackbarMsg,
                     onConsumeSnackbar = viewModel::consumeSnackbar,
                     onShowMessage = viewModel::showMessage,
                     onConsumeDeepLink = viewModel::consumeDeepLinkTicket,
                     onReconnectSse = viewModel::reconnectSseNow,
+                    onUpdateQueueFilter = viewModel::updateQueueFilter,
+                    onSetQueueView = viewModel::setQueueView,
                     onSetAppearance = viewModel::setAppearanceMode,
                     onSignOut = viewModel::signOut,
                 )
@@ -168,12 +174,15 @@ private fun AuthenticatedWorkspace(
     container: AppContainer,
     appearanceMode: AppearanceMode,
     streamState: StreamBannerState,
+    queueFilter: TicketFilter,
     pendingDeepLink: TicketId?,
     snackbarMsg: String?,
     onConsumeSnackbar: () -> Unit,
     onShowMessage: (String) -> Unit,
     onConsumeDeepLink: () -> TicketId?,
     onReconnectSse: () -> Unit,
+    onUpdateQueueFilter: (TicketFilter) -> Unit,
+    onSetQueueView: (QueueView) -> Unit,
     onSetAppearance: (AppearanceMode) -> Unit,
     onSignOut: () -> Unit,
 ) {
@@ -182,7 +191,6 @@ private fun AuthenticatedWorkspace(
     val snackbarHostState = remember { SnackbarHostState() }
     val rootTabs = remember(caps) { caps.availableRootTabs() }
     val startRoute = remember(caps) { caps.defaultStartTab().route }
-    var queueInitialView by remember { mutableStateOf(if (caps.hasFullQueue) QueueView.UP_FOR_GRABS else QueueView.ESCALATED) }
     var selectedDetailTicket by remember { mutableStateOf<TicketId?>(null) }
 
     LaunchedEffect(snackbarMsg) {
@@ -239,7 +247,12 @@ private fun AuthenticatedWorkspace(
                 }
             },
         ) { innerPadding ->
-            Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding),
+            ) {
                 if (useRail && isTopLevel) {
                     NavigationRail(containerColor = MaterialTheme.colorScheme.background) {
                         rootTabs.forEach { tab ->
@@ -270,13 +283,13 @@ private fun AuthenticatedWorkspace(
                                 onReconnectSse = onReconnectSse,
                                 onOpenTicket = { tid -> navController.navigate(SupportRoutes.ticket(tid.value)) },
                                 onOpenQueue = { v ->
-                                    queueInitialView = v
+                                    onSetQueueView(v)
                                     navigateTab(RootTab.TICKETS)
                                 },
                                 onOpenFeed = { navigateTab(RootTab.FEED) },
                                 onOpenIncidents = { navController.navigate(SupportRoutes.INCIDENTS) },
                                 onOpenSearch = {
-                                    queueInitialView = QueueView.ALL
+                                    onSetQueueView(QueueView.ALL)
                                     navigateTab(RootTab.TICKETS)
                                 },
                                 onOpenAccount = { navController.navigate(SupportRoutes.ACCOUNT) },
@@ -291,7 +304,8 @@ private fun AuthenticatedWorkspace(
                                         QueueScreen(
                                             repository = container.repository,
                                             caps = caps,
-                                            initialView = queueInitialView,
+                                            filter = queueFilter,
+                                            onFilterChange = onUpdateQueueFilter,
                                             selectedTicketId = selectedDetailTicket,
                                             streamState = streamState,
                                             onReconnectSse = onReconnectSse,
@@ -333,7 +347,8 @@ private fun AuthenticatedWorkspace(
                                 QueueScreen(
                                     repository = container.repository,
                                     caps = caps,
-                                    initialView = queueInitialView,
+                                    filter = queueFilter,
+                                    onFilterChange = onUpdateQueueFilter,
                                     streamState = streamState,
                                     onReconnectSse = onReconnectSse,
                                     onOpenTicket = { tid -> navController.navigate(SupportRoutes.ticket(tid.value)) },

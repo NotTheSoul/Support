@@ -8,6 +8,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.AppContainer
 import com.example.core.model.DiscordText
+import com.example.core.model.QueueView
+import com.example.core.model.TicketFilter
 import com.example.core.model.TicketId
 import com.example.core.network.BackendEnvironment
 import com.example.core.network.SseStreamState
@@ -44,6 +46,9 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     private val _streamState = MutableStateFlow<StreamBannerState>(StreamBannerState.Idle)
     val streamState: StateFlow<StreamBannerState> = _streamState.asStateFlow()
 
+    private val _queueFilter = MutableStateFlow(TicketFilter())
+    val queueFilter: StateFlow<TicketFilter> = _queueFilter.asStateFlow()
+
     private val _pendingDeepLinkTicket = MutableStateFlow<TicketId?>(null)
     val pendingDeepLinkTicket: StateFlow<TicketId?> = _pendingDeepLinkTicket.asStateFlow()
 
@@ -61,6 +66,10 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     init {
         viewModelScope.launch {
+            val savedView = container.preferencesStore.lastQueueView.first()
+            if (savedView != null) {
+                _queueFilter.value = _queueFilter.value.copy(view = savedView)
+            }
             val savedEnv = container.preferencesStore.environment.first()
             container.auth.restoreExistingSession(savedEnv)
             if (container.auth.state.value is AuthState.VerifyingAccess) {
@@ -98,6 +107,18 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setAppearanceMode(mode: AppearanceMode) {
         viewModelScope.launch { container.preferencesStore.setAppearanceMode(mode) }
+    }
+
+    fun updateQueueFilter(next: TicketFilter) {
+        val viewChanged = next.view != _queueFilter.value.view
+        _queueFilter.value = next
+        if (viewChanged) {
+            viewModelScope.launch { container.preferencesStore.setLastQueueView(next.view) }
+        }
+    }
+
+    fun setQueueView(view: QueueView) {
+        updateQueueFilter(_queueFilter.value.copy(view = view, ownershipOverride = null))
     }
 
     fun selectEnvironment(env: BackendEnvironment) {

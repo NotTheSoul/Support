@@ -111,6 +111,48 @@ class PolyfrostContractTests {
     }
 
     @Test
+    fun discordText_parsesMarkdownBlocksSafelyAndPreservesSnakeCase() {
+        val sample = """
+            # Help Guide
+            **Thanks for contacting Polyfrost support!**
+            Attach your `latest.log` and check latest_log.txt.
+            > Quote line with *italic*, __underline__, ~~strike~~, and [docs](https://plus.polyfrost.org/docs)
+            - Bullet with [bad](javascript:alert(1))
+            ```kotlin
+            println("hello")
+            ```
+        """.trimIndent()
+
+        val blocks = DiscordText.parseMarkdownBlocks(sample)
+        val heading = blocks.filterIsInstance<com.example.core.model.MarkdownBlock.Heading>().firstOrNull()
+        assertNotNull(heading)
+        assertEquals(1, heading?.level)
+
+        val paragraphs = blocks.filterIsInstance<com.example.core.model.MarkdownBlock.Paragraph>()
+        val allParaSpans = paragraphs.flatMap { it.spans }
+        assertTrue(allParaSpans.any { it is com.example.core.model.MarkdownSpan.StyledText && it.bold && it.text.contains("Thanks for contacting") })
+        assertTrue(allParaSpans.any { it is com.example.core.model.MarkdownSpan.StyledText && it.code && it.text == "latest.log" })
+        // Underscores inside identifiers must stay plain (not italicized)
+        assertTrue(allParaSpans.any { it is com.example.core.model.MarkdownSpan.StyledText && !it.italic && it.text.contains("latest_log.txt") })
+
+        val quote = blocks.filterIsInstance<com.example.core.model.MarkdownBlock.Quote>().firstOrNull()
+        assertNotNull(quote)
+        assertTrue(quote!!.spans.any { it is com.example.core.model.MarkdownSpan.StyledText && it.italic && it.text == "italic" })
+        assertTrue(quote.spans.any { it is com.example.core.model.MarkdownSpan.StyledText && it.underline && it.text == "underline" })
+        assertTrue(quote.spans.any { it is com.example.core.model.MarkdownSpan.StyledText && it.strikethrough && it.text == "strike" })
+        assertTrue(quote.spans.any { it is com.example.core.model.MarkdownSpan.Link && it.label == "docs" && it.url == "https://plus.polyfrost.org/docs" })
+
+        val bullet = blocks.filterIsInstance<com.example.core.model.MarkdownBlock.BulletItem>().firstOrNull()
+        assertNotNull(bullet)
+        assertFalse(bullet!!.spans.any { it is com.example.core.model.MarkdownSpan.Link })
+
+        val codeBlock = blocks.filterIsInstance<com.example.core.model.MarkdownBlock.CodeBlock>().firstOrNull()
+        assertNotNull(codeBlock)
+        assertEquals("kotlin", codeBlock?.language)
+        assertEquals("println(\"hello\")", codeBlock?.code)
+    }
+
+    @Test
     fun macroTemplate_validatesAndRendersOsBlocks() {
         val body = "Hi {{player}}, {{os}}{{windows}}press Win+R{{macos}}open Terminal{{/os}}"
         assertTrue(MacroTemplate.validate(body).isEmpty())

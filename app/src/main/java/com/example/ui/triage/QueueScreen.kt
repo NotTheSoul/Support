@@ -1,40 +1,44 @@
 package com.example.ui.triage
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -46,21 +50,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.core.model.MyStatusInfo
+import androidx.compose.ui.unit.sp
 import com.example.core.model.QueueView
 import com.example.core.model.SupportCapabilities
 import com.example.core.model.TicketFilter
 import com.example.core.model.TicketId
+import com.example.core.model.TicketStatus
 import com.example.core.model.TicketSummary
-import com.example.core.network.ApiErrorKind
 import com.example.core.network.ApiResult
 import com.example.data.support.InvalidationSignal
 import com.example.data.support.SupportRepository
+import com.example.data.support.TicketUpdatePatch
 import com.example.ui.StreamBannerState
 import com.example.ui.components.EmptyOrErrorPane
 import com.example.ui.components.ErrorInlineCard
@@ -68,7 +75,6 @@ import com.example.ui.components.OfflineBanner
 import com.example.ui.components.SecondaryPillButton
 import com.example.ui.components.SkeletonTicketList
 import com.example.ui.components.TicketListRow
-import com.example.ui.components.Tone
 import com.example.ui.theme.SupportTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -79,7 +85,8 @@ import java.time.Instant
 fun QueueScreen(
     repository: SupportRepository,
     caps: SupportCapabilities,
-    initialView: QueueView,
+    filter: TicketFilter,
+    onFilterChange: (TicketFilter) -> Unit,
     selectedTicketId: TicketId? = null,
     streamState: StreamBannerState,
     onReconnectSse: () -> Unit,
@@ -90,16 +97,16 @@ fun QueueScreen(
     onShowMessage: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var filter by remember(initialView) {
-        mutableStateOf(
-            TicketFilter(
-                view = if (!caps.hasFullQueue && initialView != QueueView.ESCALATED && initialView != QueueView.WATCHING && initialView != QueueView.ALL) {
-                    QueueView.ESCALATED
-                } else initialView,
-            ),
-        )
+    val effectiveView = remember(filter.view, caps.hasFullQueue) {
+        if (!caps.hasFullQueue && filter.view != QueueView.ESCALATED && filter.view != QueueView.WATCHING && filter.view != QueueView.ALL) {
+            QueueView.ESCALATED
+        } else filter.view
     }
-    var searchDraft by remember { mutableStateOf(filter.query) }
+    val activeFilter = remember(filter, effectiveView) {
+        if (filter.view != effectiveView) filter.copy(view = effectiveView) else filter
+    }
+
+    var searchDraft by remember(activeFilter.query) { mutableStateOf(activeFilter.query) }
     var tickets by remember { mutableStateOf<List<TicketSummary>>(emptyList()) }
     var nextCursor by remember { mutableStateOf<String?>(null) }
     var incidentHidden by remember { mutableStateOf(0) }
@@ -107,17 +114,22 @@ fun QueueScreen(
     var loadingMore by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var myStatus by remember { mutableStateOf<MyStatusInfo?>(null) }
 
     var showViewSheet by remember { mutableStateOf(false) }
     var showFilterSheet by remember { mutableStateOf(false) }
-    var pendingClaimTicket by remember { mutableStateOf<TicketSummary?>(null) }
-    var claiming by remember { mutableStateOf(false) }
-    var showClaimLimit by remember { mutableStateOf(false) }
+    var labelsTarget by remember { mutableStateOf<TicketSummary?>(null) }
+    var savingLabels by remember { mutableStateOf(false) }
 
-    suspend fun loadPage(targetFilter: TicketFilter, reset: Boolean, isRefresh: Boolean = false) {
+    suspend fun loadPage(
+        targetFilter: TicketFilter,
+        reset: Boolean,
+        isRefresh: Boolean = false,
+        showIndicator: Boolean = true,
+    ) {
         if (reset) {
-            if (isRefresh) refreshing = true else loading = true
+            if (isRefresh) {
+                if (showIndicator) refreshing = true
+            } else loading = true
             error = null
         } else {
             if (loadingMore || nextCursor == null) return
@@ -145,34 +157,27 @@ fun QueueScreen(
         refreshing = false
     }
 
-    LaunchedEffect(filter) {
-        loadPage(filter, reset = true)
+    LaunchedEffect(activeFilter) {
+        loadPage(activeFilter, reset = true)
     }
 
     // 250ms search debounce
     LaunchedEffect(searchDraft) {
-        if (searchDraft != filter.query) {
+        if (searchDraft != activeFilter.query) {
             delay(250L)
-            filter = filter.copy(query = searchDraft.trim())
+            onFilterChange(activeFilter.copy(query = searchDraft.trim()))
         }
     }
 
-    LaunchedEffect(Unit) {
-        if (caps.canAccessMeStatusAndFeed) {
-            val st = repository.getMyStatus()
-            if (st is ApiResult.Ok) myStatus = st.value
-        }
-    }
-
-    LaunchedEffect(Unit) {
+    LaunchedEffect(activeFilter) {
         repository.invalidations.collect { sig ->
             when (sig) {
                 is InvalidationSignal.TicketRemoved -> {
                     tickets = tickets.filterNot { it.id == sig.ticketId }
-                    if (pendingClaimTicket?.id == sig.ticketId) pendingClaimTicket = null
+                    if (labelsTarget?.id == sig.ticketId) labelsTarget = null
                 }
                 is InvalidationSignal.QueuesAndFeed, InvalidationSignal.Resync -> {
-                    loadPage(filter, reset = true, isRefresh = true)
+                    loadPage(activeFilter, reset = true, isRefresh = true, showIndicator = false)
                 }
                 else -> Unit
             }
@@ -181,22 +186,52 @@ fun QueueScreen(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0),
         topBar = {
             TopAppBar(
+                expandedHeight = 48.dp,
+                windowInsets = WindowInsets(0),
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 title = {
-                    Text(
-                        "Tickets",
-                        style = MaterialTheme.typography.headlineMedium,
-                        modifier = Modifier.semantics { heading() },
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            "Tickets",
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                            modifier = Modifier.semantics { heading() },
+                        )
+                        if (activeFilter.activeCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(SupportTheme.colors.selectedSurface)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    "${activeFilter.activeCount} filter${if (activeFilter.activeCount == 1) "" else "s"}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    color = SupportTheme.colors.selectedInk,
+                                )
+                            }
+                        }
+                    }
                 },
                 actions = {
+                    if (caps.hasFullQueue) {
+                        IconButton(
+                            onClick = onOpenLive,
+                            modifier = Modifier.testTag("queue_live_controls_button"),
+                        ) {
+                            Icon(Icons.Default.SmartToy, contentDescription = "Frost live controls", modifier = Modifier.size(20.dp))
+                        }
+                    }
                     IconButton(
                         onClick = { showFilterSheet = true },
                         modifier = Modifier.testTag("queue_filter_button"),
                     ) {
-                        Icon(Icons.Default.FilterList, contentDescription = "Filter tickets")
+                        Icon(Icons.Default.FilterList, contentDescription = "Filter tickets", modifier = Modifier.size(20.dp))
                     }
                 },
             )
@@ -207,84 +242,132 @@ fun QueueScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            // Pill search bar matching wireframe 05
-            TextField(
-                value = searchDraft,
-                onValueChange = { searchDraft = it },
-                placeholder = { Text("Search by subject, player or #") },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = SupportTheme.colors.mutedInk) },
-                trailingIcon = {
-                    if (searchDraft.isNotEmpty()) {
-                        IconButton(onClick = { searchDraft = "" }) {
-                            Icon(Icons.Default.Close, contentDescription = "Clear search")
-                        }
-                    } else {
-                        IconButton(onClick = { showFilterSheet = true }) {
-                            Icon(Icons.Default.Tune, contentDescription = "More filters")
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(24.dp),
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = SupportTheme.colors.surfaceAlt,
-                    unfocusedContainerColor = SupportTheme.colors.surfaceAlt,
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent,
-                ),
+            // Compact pill search bar
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .testTag("queue_search_input"),
-            )
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .height(38.dp)
+                    .clip(RoundedCornerShape(19.dp))
+                    .background(SupportTheme.colors.surfaceAlt)
+                    .padding(start = 12.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Default.Search, contentDescription = null, tint = SupportTheme.colors.mutedInk, modifier = Modifier.size(18.dp))
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (searchDraft.isEmpty()) {
+                        Text(
+                            "Search subject, player or #",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
+                            color = SupportTheme.colors.mutedInk,
+                        )
+                    }
+                    BasicTextField(
+                        value = searchDraft,
+                        onValueChange = { searchDraft = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 13.5.sp,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("queue_search_input"),
+                    )
+                }
+                if (searchDraft.isNotEmpty()) {
+                    IconButton(onClick = { searchDraft = "" }) {
+                        Icon(Icons.Default.Close, contentDescription = "Clear search", modifier = Modifier.size(16.dp))
+                    }
+                } else {
+                    IconButton(onClick = { showFilterSheet = true }) {
+                        Icon(Icons.Default.Tune, contentDescription = "More filters", modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
 
-            // Quick view chip strip matching wireframe 05
+            // Compact queue switcher & quick category chips (persisted in ViewModel + PreferencesStore)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                FilterChip(
+                CompactQueueChip(
+                    label = activeFilter.view.label,
                     selected = true,
+                    hasDropdown = true,
                     onClick = { showViewSheet = true },
-                    label = { Text(filter.view.label) },
-                    trailingIcon = { Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("queue_view_switcher_chip"),
+                    testTag = "queue_view_switcher_chip",
                 )
                 if (caps.hasFullQueue) {
-                    FilterChip(
-                        selected = filter.view == QueueView.MINE,
-                        onClick = { filter = filter.copy(view = QueueView.MINE, ownershipOverride = null) },
-                        label = { Text("Mine") },
-                        modifier = Modifier.heightIn(min = 48.dp),
+                    val quickViews = listOf(
+                        QueueView.UP_FOR_GRABS to "Grabs",
+                        QueueView.MINE to "Mine",
+                        QueueView.LIVE to "Live",
+                        QueueView.OPEN to "Open",
+                        QueueView.PENDING to "Pending",
+                        QueueView.RESOLVED to "Solved",
                     )
-                    FilterChip(
-                        selected = false,
-                        onClick = onOpenLive,
-                        label = { Text("Live") },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    )
-                    FilterChip(
+                    quickViews.forEach { (view, shortLabel) ->
+                        if (activeFilter.view != view) {
+                            CompactQueueChip(
+                                label = shortLabel,
+                                selected = false,
+                                onClick = { onFilterChange(activeFilter.copy(view = view, ownershipOverride = null)) },
+                                testTag = "queue_chip_${view.name.lowercase()}",
+                            )
+                        }
+                    }
+                    CompactQueueChip(
+                        label = "Review",
                         selected = false,
                         onClick = onOpenReview,
-                        label = { Text("Review") },
-                        modifier = Modifier.heightIn(min = 48.dp),
+                        testTag = "queue_chip_review",
                     )
                 } else {
-                    FilterChip(
-                        selected = filter.view == QueueView.WATCHING,
-                        onClick = { filter = filter.copy(view = QueueView.WATCHING) },
-                        label = { Text("Watching") },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    )
-                    FilterChip(
-                        selected = filter.view == QueueView.ALL,
-                        onClick = { filter = filter.copy(view = QueueView.ALL) },
-                        label = { Text("All") },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    )
+                    listOf(QueueView.ESCALATED, QueueView.WATCHING, QueueView.ALL).forEach { view ->
+                        if (activeFilter.view != view) {
+                            CompactQueueChip(
+                                label = view.label,
+                                selected = false,
+                                onClick = { onFilterChange(activeFilter.copy(view = view)) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Active non-query filter badges with quick clear
+            val hasExtraFilters = activeFilter.category != null || activeFilter.source != null ||
+                activeFilter.ownershipOverride != null || activeFilter.tag != null || activeFilter.language != null
+            if (hasExtraFilters) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    activeFilter.category?.let { cat ->
+                        RemovableMiniChip("Cat: $cat") { onFilterChange(activeFilter.copy(category = null)) }
+                    }
+                    activeFilter.source?.let { src ->
+                        RemovableMiniChip(src.label) { onFilterChange(activeFilter.copy(source = null)) }
+                    }
+                    activeFilter.ownershipOverride?.let { own ->
+                        RemovableMiniChip("Owner: ${own.label}") { onFilterChange(activeFilter.copy(ownershipOverride = null)) }
+                    }
+                    activeFilter.tag?.let { t ->
+                        RemovableMiniChip("#$t") { onFilterChange(activeFilter.copy(tag = null)) }
+                    }
+                    activeFilter.language?.let { lang ->
+                        RemovableMiniChip("Lang: $lang") { onFilterChange(activeFilter.copy(language = null)) }
+                    }
                 }
             }
 
@@ -292,82 +375,86 @@ fun QueueScreen(
                 OfflineBanner(
                     message = "Reconnecting in ${streamState.retryInSeconds}s.",
                     onRetry = onReconnectSse,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                 )
             }
 
-            // Sort + incident_hidden indicator
+            // Compact sort + incident_hidden indicator
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                    .padding(horizontal = 12.dp, vertical = 3.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = when (filter.view) {
-                        QueueView.UP_FOR_GRABS -> "Longest wait first"
-                        QueueView.ESCALATED -> "Escalated first"
-                        else -> "Updated recently"
+                    text = when (activeFilter.view) {
+                        QueueView.UP_FOR_GRABS -> "Longest wait first · ${tickets.size} loaded"
+                        QueueView.ESCALATED -> "Escalated first · ${tickets.size} loaded"
+                        QueueView.LIVE -> "Handled by Frost · ${tickets.size} loaded"
+                        else -> "Updated recently · ${tickets.size} loaded"
                     },
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
                     color = SupportTheme.colors.mutedInk,
                 )
                 if (incidentHidden > 0) {
-                    TextButton(onClick = onOpenIncidents, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text("$incidentHidden in incidents", color = MaterialTheme.colorScheme.primary)
-                    }
+                    Text(
+                        text = "$incidentHidden in incidents",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(role = Role.Button, onClick = onOpenIncidents)
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                    )
                 }
             }
 
             PullToRefreshBox(
                 isRefreshing = refreshing,
-                onRefresh = { scope.launch { loadPage(filter, reset = true, isRefresh = true) } },
+                onRefresh = { scope.launch { loadPage(activeFilter, reset = true, isRefresh = true) } },
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             ) {
                 val now = Instant.now()
                 when {
-                    loading && tickets.isEmpty() -> SkeletonTicketList(count = 7)
+                    loading && tickets.isEmpty() -> SkeletonTicketList(count = 8)
                     error != null && tickets.isEmpty() -> ErrorInlineCard(
                         message = error!!,
-                        onRetry = { scope.launch { loadPage(filter, reset = true) } },
-                        modifier = Modifier.padding(16.dp),
+                        onRetry = { scope.launch { loadPage(activeFilter, reset = true) } },
+                        modifier = Modifier.padding(12.dp),
                     )
                     tickets.isEmpty() -> EmptyOrErrorPane(
                         title = "No matching tickets",
-                        subtitle = if (filter.activeCount > 0) {
+                        subtitle = if (activeFilter.activeCount > 0) {
                             "No tickets match the current search and filters."
                         } else {
-                            "There are no tickets in ${filter.view.label} right now."
+                            "There are no tickets in ${activeFilter.view.label} right now."
                         },
-                        primaryLabel = if (filter.activeCount > 0) "Clear filters" else "Refresh",
+                        primaryLabel = if (activeFilter.activeCount > 0) "Clear filters" else "Refresh",
                         onPrimary = {
-                            if (filter.activeCount > 0) {
+                            if (activeFilter.activeCount > 0) {
                                 searchDraft = ""
-                                filter = TicketFilter(view = filter.view)
+                                onFilterChange(TicketFilter(view = activeFilter.view))
                             } else {
-                                scope.launch { loadPage(filter, reset = true) }
+                                scope.launch { loadPage(activeFilter, reset = true) }
                             }
                         },
-                        secondaryLabel = if (filter.activeCount > 0) "Edit search" else null,
+                        secondaryLabel = if (activeFilter.activeCount > 0) "Edit search" else null,
                         onSecondary = { showFilterSheet = true },
                     )
                     else -> LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 24.dp),
+                        contentPadding = PaddingValues(bottom = 12.dp),
                     ) {
                         items(tickets, key = { it.id.value }) { ticket ->
                             TicketListRow(
                                 ticket = ticket,
                                 now = now,
                                 selected = ticket.id == selectedTicketId,
-                                onClick = {
-                                    if (filter.view == QueueView.UP_FOR_GRABS && caps.canManageSupport) {
-                                        pendingClaimTicket = ticket
-                                    } else {
-                                        onOpenTicket(ticket.id)
-                                    }
-                                },
+                                onEditLabels = if (caps.canManageSupport) ({ labelsTarget = ticket }) else null,
+                                // Open ANY ticket directly (solved, Frost-handled, claimed, or unclaimed) without a blocking confirmation modal!
+                                onClick = { onOpenTicket(ticket.id) },
                             )
                         }
                         if (nextCursor != null) {
@@ -375,13 +462,13 @@ fun QueueScreen(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(16.dp),
+                                        .padding(12.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     SecondaryPillButton(
                                         text = if (loadingMore) "Loading…" else "Load more",
                                         enabled = !loadingMore,
-                                        onClick = { scope.launch { loadPage(filter, reset = false) } },
+                                        onClick = { scope.launch { loadPage(activeFilter, reset = false) } },
                                         testTag = "queue_load_more_button",
                                     )
                                 }
@@ -395,10 +482,10 @@ fun QueueScreen(
 
     if (showViewSheet) {
         QueueViewChooserSheet(
-            current = filter.view,
+            current = activeFilter.view,
             caps = caps,
             onSelect = { newView ->
-                filter = TicketFilter(view = newView, query = filter.query)
+                onFilterChange(activeFilter.copy(view = newView, ownershipOverride = null))
             },
             onDismiss = { showViewSheet = false },
         )
@@ -406,56 +493,109 @@ fun QueueScreen(
 
     if (showFilterSheet) {
         QueueFilterSheet(
-            initial = filter,
+            initial = activeFilter,
             onApply = { updated ->
                 searchDraft = updated.query
-                filter = updated
+                onFilterChange(updated)
             },
             onDismiss = { showFilterSheet = false },
         )
     }
 
-    val claimTarget = pendingClaimTicket
-    if (claimTarget != null) {
-        ClaimFromQueueSheet(
-            ticket = claimTarget,
-            myStatus = myStatus,
-            claiming = claiming,
-            onReadFirst = {
-                pendingClaimTicket = null
-                onOpenTicket(claimTarget.id)
-            },
-            onClaimAndOpen = {
+    val editingLabels = labelsTarget
+    if (editingLabels != null) {
+        TicketLabelsSheet(
+            ticket = editingLabels,
+            saving = savingLabels,
+            onSave = { newStatus: TicketStatus, newPriority: Int, newCategory: String?, newTags: List<String> ->
                 scope.launch {
-                    claiming = true
-                    when (val r = repository.claimTicket(claimTarget.id)) {
+                    savingLabels = true
+                    val patch = TicketUpdatePatch(
+                        status = newStatus.takeIf { it != editingLabels.status && it != TicketStatus.UNKNOWN },
+                        priority = newPriority.takeIf { it != editingLabels.priority },
+                        category = newCategory?.takeIf { it != editingLabels.category },
+                        tags = newTags.takeIf { it != editingLabels.tags },
+                    )
+                    when (val r = repository.updateTicket(editingLabels.id, patch)) {
                         is ApiResult.Ok -> {
-                            pendingClaimTicket = null
-                            onOpenTicket(claimTarget.id)
-                        }
-                        is ApiResult.Err -> {
-                            if (r.kind == ApiErrorKind.RATE_LIMITED || r.code == "claim_limit_reached") {
-                                pendingClaimTicket = null
-                                showClaimLimit = true
-                            } else {
-                                onShowMessage(r.message)
-                                pendingClaimTicket = null
-                                loadPage(filter, reset = true, isRefresh = true)
+                            tickets = tickets.map {
+                                if (it.id == editingLabels.id) {
+                                    it.copy(
+                                        status = newStatus,
+                                        priority = newPriority,
+                                        category = newCategory,
+                                        tags = newTags,
+                                    )
+                                } else it
                             }
+                            onShowMessage("Updated ${editingLabels.number}.")
+                            labelsTarget = null
                         }
+                        is ApiResult.Err -> onShowMessage(r.message)
                     }
-                    claiming = false
+                    savingLabels = false
                 }
             },
-            onDismiss = { pendingClaimTicket = null },
+            onDismiss = { if (!savingLabels) labelsTarget = null },
         )
     }
+}
 
-    if (showClaimLimit) {
-        ClaimLimitReachedSheet(
-            myStatus = myStatus,
-            onReviewMyClaims = { filter = TicketFilter(view = QueueView.MINE) },
-            onDismiss = { showClaimLimit = false },
+@Composable
+private fun CompactQueueChip(
+    label: String,
+    selected: Boolean,
+    hasDropdown: Boolean = false,
+    testTag: String? = null,
+    onClick: () -> Unit,
+) {
+    val bg = if (selected) SupportTheme.colors.selectedSurface else SupportTheme.colors.surfaceAlt
+    val fg = if (selected) SupportTheme.colors.selectedInk else MaterialTheme.colorScheme.onBackground.copy(alpha = 0.85f)
+    val borderColor = if (selected) SupportTheme.colors.selectedInk.copy(alpha = 0.25f) else SupportTheme.colors.divider
+
+    Row(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+            .clip(RoundedCornerShape(10.dp))
+            .background(bg)
+            .border(0.75.dp, borderColor, RoundedCornerShape(10.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 12.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            ),
+            color = fg,
+            maxLines = 1,
         )
+        if (hasDropdown) {
+            Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun RemovableMiniChip(
+    label: String,
+    onRemove: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(8.dp))
+            .background(SupportTheme.colors.selectedSurface)
+            .clickable(role = Role.Button, onClick = onRemove)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), color = SupportTheme.colors.selectedInk)
+        Icon(Icons.Default.Close, contentDescription = "Remove filter $label", tint = SupportTheme.colors.selectedInk, modifier = Modifier.size(12.dp))
     }
 }
