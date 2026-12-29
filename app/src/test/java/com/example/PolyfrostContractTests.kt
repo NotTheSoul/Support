@@ -262,4 +262,86 @@ class PolyfrostContractTests {
         entry.dirty = true
         assertFalse(entry.isFresh(nowMs = 1_000L, ttlMs = ttl))
     }
+
+    @Test
+    fun authorKind_fromWireMapsAutoRulePlayerAndFrostAliases() {
+        assertEquals(com.example.core.model.AuthorKind.AUTO, com.example.core.model.AuthorKind.fromWire("auto"))
+        assertEquals(com.example.core.model.AuthorKind.AUTO, com.example.core.model.AuthorKind.fromWire("auto_reply"))
+        assertEquals(com.example.core.model.AuthorKind.AUTO, com.example.core.model.AuthorKind.fromWire("rule"))
+        assertEquals(com.example.core.model.AuthorKind.AUTO, com.example.core.model.AuthorKind.fromWire("BOT"))
+        assertEquals(com.example.core.model.AuthorKind.CONTACT, com.example.core.model.AuthorKind.fromWire("player"))
+        assertEquals(com.example.core.model.AuthorKind.CONTACT, com.example.core.model.AuthorKind.fromWire("user"))
+        assertEquals(com.example.core.model.AuthorKind.AGENT, com.example.core.model.AuthorKind.fromWire("frost"))
+        assertEquals(com.example.core.model.AuthorKind.STAFF, com.example.core.model.AuthorKind.fromWire("moderator"))
+    }
+
+    @Test
+    fun slashMacroTrigger_matchesStartOrAfterWhitespaceAndIgnoresUrls() {
+        val start = com.example.ui.ticket.findSlashMacroTrigger("/")
+        assertNotNull(start)
+        assertEquals(0..0, start!!.first)
+        assertEquals("", start.second)
+
+        val mid = com.example.ui.ticket.findSlashMacroTrigger("Hey there /crash")
+        assertNotNull(mid)
+        assertEquals(10..15, mid!!.first)
+        assertEquals("crash", mid.second)
+
+        val newline = com.example.ui.ticket.findSlashMacroTrigger("line 1\n/log")
+        assertNotNull(newline)
+        assertEquals(7..10, newline!!.first)
+        assertEquals("log", newline.second)
+
+        assertNull(com.example.ui.ticket.findSlashMacroTrigger("https://plus.polyfrost.org/docs"))
+        assertNull(com.example.ui.ticket.findSlashMacroTrigger("/log done"))
+        assertNull(com.example.ui.ticket.findSlashMacroTrigger("a/b"))
+    }
+
+    @Test
+    fun slashMacroFilter_ranksPrefixMatchesFirstAndCapsResults() {
+        val macros = listOf(
+            com.example.core.model.MacroInfo(
+                id = com.example.core.model.MacroId("1"),
+                name = "ask-logs",
+                body = "Send latest.log",
+                triage = false,
+                requestKinds = emptyList(),
+                tags = listOf("logs"),
+                resolution = null,
+            ),
+            com.example.core.model.MacroInfo(
+                id = com.example.core.model.MacroId("2"),
+                name = "logs-guide",
+                body = "How to grab logs",
+                triage = false,
+                requestKinds = emptyList(),
+                tags = emptyList(),
+                resolution = null,
+            ),
+            com.example.core.model.MacroInfo(
+                id = com.example.core.model.MacroId("3"),
+                name = "unrelated",
+                body = "See logs folder",
+                triage = false,
+                requestKinds = emptyList(),
+                tags = emptyList(),
+                resolution = null,
+            ),
+        )
+        val filtered = com.example.ui.ticket.filterMacrosForSlash(macros, "log")
+        assertEquals(listOf("logs-guide", "ask-logs", "unrelated"), filtered.map { it.name })
+
+        val many = (1..20).map { i ->
+            com.example.core.model.MacroInfo(
+                id = com.example.core.model.MacroId("$i"),
+                name = "macro-$i",
+                body = "Body $i",
+                triage = false,
+                requestKinds = emptyList(),
+                tags = emptyList(),
+                resolution = null,
+            )
+        }
+        assertEquals(12, com.example.ui.ticket.filterMacrosForSlash(many, "").size)
+    }
 }

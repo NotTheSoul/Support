@@ -66,9 +66,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.filled.PersonAddAlt1
 import com.example.core.model.FieldPatch
 import com.example.core.model.MessageId
 import com.example.core.model.ProjectId
+import com.example.core.model.StaffRef
+import com.example.core.model.SupportCapabilities
 import com.example.core.model.TicketDetail
 import com.example.core.model.TicketId
 import com.example.core.model.TicketOwnership
@@ -76,6 +79,7 @@ import com.example.core.network.ApiResult
 import com.example.data.support.SupportRepository
 import com.example.data.support.TicketUpdatePatch
 import com.example.ui.components.AvatarInitials
+import com.example.ui.components.ChannelIcon
 import com.example.ui.components.EmptyOrErrorPane
 import com.example.ui.components.ErrorInlineCard
 import com.example.ui.components.InfoBanner
@@ -102,6 +106,8 @@ private val DETAIL_TIME_FMT: DateTimeFormatter =
 fun TicketDetailsScreen(
     ticketId: TicketId,
     repository: SupportRepository,
+    caps: SupportCapabilities,
+    onShowMessage: (String) -> Unit,
     onBack: () -> Unit,
     onOpenEditFields: () -> Unit,
     onOpenPlayer: () -> Unit,
@@ -112,13 +118,24 @@ fun TicketDetailsScreen(
     onOpenImage: (String, String) -> Unit,
     onOpenIssue: (String) -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
     var detail by remember(ticketId) { mutableStateOf(repository.peekTicket(ticketId)) }
+    var roster by remember { mutableStateOf(repository.peekStaffRoster().orEmpty()) }
+    var showOwnership by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(ticketId) {
-        when (val r = repository.getTicket(ticketId, markRead = false, forceRefresh = false)) {
+    suspend fun reloadTicket(force: Boolean = true) {
+        when (val r = repository.getTicket(ticketId, markRead = false, forceRefresh = force)) {
             is ApiResult.Ok -> detail = r.value
             is ApiResult.Err -> if (detail == null) error = r.message
+        }
+    }
+
+    LaunchedEffect(ticketId) {
+        reloadTicket(force = true)
+        if (caps.canAssignSupport || caps.canManageSupport) {
+            val r = repository.getStaffRoster(forceRefresh = false)
+            if (r is ApiResult.Ok) roster = r.value
         }
     }
 
@@ -177,11 +194,17 @@ fun TicketDetailsScreen(
                             color = MaterialTheme.colorScheme.onBackground,
                             textAlign = TextAlign.Center,
                         )
-                        Text(
-                            text = "${d.summary.number} · ${d.summary.contactName ?: "Player"} · ${d.summary.source.label}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = SupportTheme.colors.mutedInk,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Text(
+                                text = "${d.summary.number} · ${d.contact?.displayName ?: d.summary.contactName ?: "Player"}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SupportTheme.colors.mutedInk,
+                            )
+                            ChannelIcon(channel = d.summary.source, tint = SupportTheme.colors.mutedInk, sizeDp = 13)
+                        }
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                             verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -204,6 +227,17 @@ fun TicketDetailsScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceEvenly,
                         ) {
+                            if (d.access.manage || caps.canAssignSupport) {
+                                QuickActionTile(Icons.Default.PersonAddAlt1, "Assign") {
+                                    if (roster.isEmpty()) {
+                                        scope.launch {
+                                            val r = repository.getStaffRoster(forceRefresh = false)
+                                            if (r is ApiResult.Ok) roster = r.value
+                                        }
+                                    }
+                                    showOwnership = true
+                                }
+                            }
                             if (d.access.manage) {
                                 QuickActionTile(Icons.Default.Tune, "Fields", onOpenEditFields)
                             }
@@ -228,9 +262,10 @@ fun TicketDetailsScreen(
                     GroupedCard {
                         SettingsListRow(
                             title = "Current owner",
-                            subtitle = ownerText,
+                            subtitle = if (d.access.manage || caps.canAssignSupport) "$ownerText · Tap to claim or assign" else ownerText,
                             icon = if (d.summary.ownership == TicketOwnership.AGENT) Icons.Default.SmartToy else Icons.Default.Person,
                             tone = if (d.summary.ownership == TicketOwnership.AGENT) Tone.FROST else Tone.INFO,
+                            onClick = if (d.access.manage || caps.canAssignSupport) ({ showOwnership = true }) else null,
                             showDivider = d.summary.assignedByName != null || d.summary.escalatedAt != null || d.summary.agentPausedByName != null || d.summary.handoverRequests.isNotEmpty(),
                         )
                         d.summary.assignedByName?.let { by ->
@@ -418,6 +453,56 @@ fun TicketDetailsScreen(
                 }
             }
         }
+    }
+
+    val currentDetail = detail
+    if (currentDetail != null && showOwnership) {
+        OwnershipSheet(
+            detail = currentDetail,
+            roster = roster,
+            canAssignOthers = caps.canAssignSupport,
+            onClaim = {
+                scope.launch {
+                    when (val r = repository.claimTicket(ticketId)) {
+                        is ApiResult.Ok -> { onShowMessage("Ticket claimed."); reloadTicket(force = true) }
+                        is ApiResult.Err -> onShowMessage(r.message)
+                    }
+                }
+            },
+            onAssign = { uid ->
+                scope.launch {
+                    when (val r = repository.updateTicket(ticketId, TicketUpdatePatch(assigneeId = FieldPatch.Set(uid)))) {
+                        is ApiResult.Ok -> { onShowMessage("Ticket assigned."); reloadTicket(force = true) }
+                        is ApiResult.Err -> onShowMessage(r.message)
+                    }
+                }
+            },
+            onHandBack = { w ->
+                scope.launch {
+                    when (val r = repository.handBackTicket(ticketId, w)) {
+                        is ApiResult.Ok -> { onShowMessage("Handed back to ${currentDetail.personaName}."); reloadTicket(force = true) }
+                        is ApiResult.Err -> onShowMessage(r.message)
+                    }
+                }
+            },
+            onRelease = {
+                scope.launch {
+                    when (val r = repository.releaseTicket(ticketId)) {
+                        is ApiResult.Ok -> { onShowMessage("Ticket released."); reloadTicket(force = true) }
+                        is ApiResult.Err -> onShowMessage(r.message)
+                    }
+                }
+            },
+            onTakeOver = {
+                scope.launch {
+                    when (val r = repository.takeOverTicket(ticketId)) {
+                        is ApiResult.Ok -> { onShowMessage("Took over ticket."); reloadTicket(force = true) }
+                        is ApiResult.Err -> onShowMessage(r.message)
+                    }
+                }
+            },
+            onDismiss = { showOwnership = false },
+        )
     }
 }
 

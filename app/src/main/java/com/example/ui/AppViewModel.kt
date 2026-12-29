@@ -220,10 +220,16 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun onAppForeground() {
+        val wasBg = !isForeground
         isForeground = true
         val st = authState.value
-        if (st is AuthState.Authorized && st.capabilities.canOpenEventStream) {
-            startSseIfNeeded()
+        if (st is AuthState.Authorized) {
+            if (st.capabilities.canOpenEventStream) {
+                startSseIfNeeded()
+            }
+            if (wasBg) {
+                container.repository.emitInvalidation(InvalidationSignal.Resync)
+            }
         }
     }
 
@@ -279,7 +285,14 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     private fun dispatchSseEvent(eventName: String, rawData: String) {
         val json = runCatching { JSONObject(rawData) }.getOrNull()
-        val ticketId = json?.optString("ticket_id")?.takeIf { it.isNotBlank() }?.let(::TicketId)
+        val ticketId = (
+            json?.optString("ticket_id")?.takeIf { it.isNotBlank() && it != "null" }
+                ?: json?.optJSONObject("ticket")?.optString("id")?.takeIf { it.isNotBlank() && it != "null" }
+                ?: json?.optJSONObject("data")?.optString("ticket_id")?.takeIf { it.isNotBlank() && it != "null" }
+                ?: if (eventName.startsWith("ticket") || eventName.startsWith("message")) {
+                    json?.optString("id")?.takeIf { it.isNotBlank() && it != "null" }
+                } else null
+            )?.let(::TicketId)
         when (eventName) {
             "ticket_removed", "ticket_deleted", "access_revoked" -> {
                 if (ticketId != null) {

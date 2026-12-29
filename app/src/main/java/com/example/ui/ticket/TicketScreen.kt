@@ -26,7 +26,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Image
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NorthEast
 import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PersonAddAlt1
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Visibility
@@ -43,6 +46,7 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -82,6 +86,7 @@ import com.example.core.model.SendAndResolvePending
 import com.example.core.model.StaffRef
 import com.example.core.model.StagedDraft
 import com.example.core.model.SupportCapabilities
+import com.example.core.model.SupportChannel
 import com.example.core.model.TicketDetail
 import com.example.core.model.TicketEventItem
 import com.example.core.model.TicketId
@@ -93,6 +98,7 @@ import com.example.core.network.ApiResult
 import com.example.data.support.InvalidationSignal
 import com.example.data.support.SupportRepository
 import com.example.data.support.TicketUpdatePatch
+import com.example.ui.components.ChannelIcon
 import com.example.ui.components.EmptyOrErrorPane
 import com.example.ui.components.ErrorInlineCard
 import com.example.ui.components.InfoBanner
@@ -106,6 +112,7 @@ import com.example.ui.components.priorityLabel
 import com.example.ui.components.statusTone
 import com.example.ui.theme.SupportTheme
 import com.example.ui.triage.TicketLabelsSheet
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
@@ -142,6 +149,7 @@ fun TicketScreen(
     ticketId: TicketId,
     repository: SupportRepository,
     caps: SupportCapabilities,
+    isStreamConnected: Boolean = true,
     onBack: () -> Unit,
     onOpenDetails: (TicketId) -> Unit,
     onOpenSplit: (TicketId) -> Unit,
@@ -164,8 +172,12 @@ fun TicketScreen(
     var audience by remember(ticketId) { mutableStateOf(ComposerAudience.REPLY) }
     var draft by remember(ticketId, audience) { mutableStateOf(repository.getDraft(ticketId, audience)) }
     var sending by remember { mutableStateOf(false) }
+    var refreshing by remember { mutableStateOf(false) }
     var roster by remember { mutableStateOf(repository.peekStaffRoster().orEmpty()) }
     var macros by remember { mutableStateOf(repository.peekMacros().orEmpty()) }
+    var liveTyping by remember(ticketId) { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var hasScrolledInitial by remember(ticketId) { mutableStateOf(false) }
+    var lastTimelineCount by remember(ticketId) { mutableStateOf(0) }
 
     // Sheet toggles
     var showActions by remember { mutableStateOf(false) }
@@ -202,7 +214,12 @@ fun TicketScreen(
         }
     }
 
-    suspend fun loadTicket(markRead: Boolean = true, forceRefresh: Boolean = false) {
+    suspend fun loadTicket(
+        markRead: Boolean = true,
+        forceRefresh: Boolean = true,
+        showRefreshSpinner: Boolean = false,
+    ) {
+        if (showRefreshSpinner) refreshing = true
         when (val r = repository.getTicket(ticketId, markRead, forceRefresh = forceRefresh)) {
             is ApiResult.Ok -> {
                 state = TicketUiState.Ready(r.value)
@@ -211,20 +228,44 @@ fun TicketScreen(
                 state = if (r.kind == ApiErrorKind.NOT_FOUND || r.kind == ApiErrorKind.FORBIDDEN) {
                     TicketUiState.Unavailable
                 } else if (state is TicketUiState.Ready) {
-                    onShowMessage(r.message)
+                    if (showRefreshSpinner) onShowMessage(r.message)
                     state
                 } else {
                     TicketUiState.Error(r.message)
                 }
             }
         }
+        refreshing = false
     }
 
+    // SWR: cached detail renders instantly above; always revalidate from server so newer responses show up!
     LaunchedEffect(ticketId) {
-        loadTicket(markRead = true, forceRefresh = false)
-        if (caps.canAssignSupport) {
+        loadTicket(markRead = true, forceRefresh = true)
+        if (caps.canAssignSupport || caps.canManageSupport) {
             val r = repository.getStaffRoster(forceRefresh = false)
             if (r is ApiResult.Ok) roster = r.value
+        }
+        if (caps.canReadLibrary || caps.canManageSupport) {
+            val m = repository.listMacros(forceRefresh = false)
+            if (m is ApiResult.Ok) macros = m.value
+        }
+    }
+
+    // Lightweight fallback poll ONLY when live SSE stream is disconnected
+    LaunchedEffect(ticketId, isStreamConnected) {
+        if (!isStreamConnected) {
+            while (true) {
+                delay(12_000L)
+                loadTicket(markRead = false, forceRefresh = true)
+            }
+        }
+    }
+
+    // Auto-clear live typing/progress indicators if no follow-up event arrives
+    LaunchedEffect(liveTyping) {
+        if (liveTyping != null) {
+            delay(8_000L)
+            liveTyping = null
         }
     }
 
@@ -235,6 +276,26 @@ fun TicketScreen(
                     state = TicketUiState.Unavailable
                 }
                 is InvalidationSignal.TicketChanged -> if (sig.ticketId == ticketId) {
+                    liveTyping = null
+                    loadTicket(markRead = false, forceRefresh = true)
+                }
+                is InvalidationSignal.AgentProgress -> if (sig.ticketId == ticketId) {
+                    val persona = (state as? TicketUiState.Ready)?.detail?.personaName ?: "Frost"
+                    liveTyping = "$persona: ${sig.stepText}" to true
+                }
+                is InvalidationSignal.TypingSignal -> if (sig.ticketId == ticketId) {
+                    if (!sig.typing) {
+                        liveTyping = null
+                    } else {
+                        val text = if (sig.isAgent && !sig.stepText.isNullOrBlank()) {
+                            "${sig.actorName}: ${sig.stepText}"
+                        } else {
+                            "${sig.actorName} is typing…"
+                        }
+                        liveTyping = text to sig.isAgent
+                    }
+                }
+                InvalidationSignal.QueuesAndFeed -> {
                     loadTicket(markRead = false, forceRefresh = true)
                 }
                 InvalidationSignal.Resync -> loadTicket(markRead = false, forceRefresh = true)
@@ -405,13 +466,39 @@ fun TicketScreen(
         },
         bottomBar = {
             if (ready != null && ready.summary.status != TicketStatus.CLOSED && ready.summary.status != TicketStatus.RESOLVED) {
+                val activeTyping = remember(liveTyping, ready.summary.agentTyping, ready.summary.agentStep, ready.personaName) {
+                    when {
+                        liveTyping != null -> liveTyping
+                        !ready.summary.agentStep.isNullOrBlank() -> "${ready.personaName}: ${ready.summary.agentStep}" to true
+                        ready.summary.agentTyping -> "${ready.personaName} is thinking…" to true
+                        else -> null
+                    }
+                }
                 TicketComposer(
                     detail = ready,
                     audience = audience,
                     draft = draft,
                     sending = sending,
+                    macros = macros,
+                    typingIndicatorText = activeTyping?.first,
+                    typingIndicatorIsAgent = activeTyping?.second == true,
                     onSelectAudience = ::switchAudience,
                     onTextChange = { updateDraft(draft.copy(text = it)) },
+                    onInsertMacro = { macro, slashRange ->
+                        scope.launch {
+                            val rendered = repository.renderMacro(macro.id, ticketId)
+                            val inserted = if (rendered is ApiResult.Ok) rendered.value else macro.body
+                            val cur = draft.text
+                            val safeStart = slashRange.first.coerceIn(0, cur.length)
+                            val safeEnd = (slashRange.last + 1).coerceIn(safeStart, cur.length)
+                            val nextText = buildString {
+                                append(cur.substring(0, safeStart))
+                                append(inserted)
+                                if (safeEnd < cur.length) append(cur.substring(safeEnd))
+                            }
+                            updateDraft(draft.copy(text = nextText, macroId = macro.id))
+                        }
+                    },
                     onStageImage = { staged, bytes ->
                         updateDraft(draft.copy(stagedImages = draft.stagedImages + staged))
                         scope.launch {
@@ -487,7 +574,26 @@ fun TicketScreen(
                     }
                 }
 
-                Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+                val playerDisplayName = detail.contact?.displayName?.takeIf { it.isNotBlank() }
+                    ?: detail.summary.contactName?.takeIf { it.isNotBlank() }
+
+                LaunchedEffect(timeline.size) {
+                    if (timeline.isNotEmpty()) {
+                        if (!hasScrolledInitial) {
+                            listState.scrollToItem(listState.layoutInfo.totalItemsCount.coerceAtLeast(1) - 1)
+                            hasScrolledInitial = true
+                        } else if (timeline.size > lastTimelineCount && atBottom) {
+                            listState.animateScrollToItem(listState.layoutInfo.totalItemsCount.coerceAtLeast(1) - 1)
+                        }
+                        lastTimelineCount = timeline.size
+                    }
+                }
+
+                PullToRefreshBox(
+                    isRefreshing = refreshing,
+                    onRefresh = { scope.launch { loadTicket(markRead = true, forceRefresh = true, showRefreshSpinner = true) } },
+                    modifier = Modifier.fillMaxSize().padding(padding),
+                ) {
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
@@ -497,7 +603,7 @@ fun TicketScreen(
                         contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        // Compact Status + Ownership + Escalation + Tags strip (full width — Info moved to TopBar)
+                        // Compact Status + Ownership + Assign + Escalation + Tags strip
                         item(contentType = "header_chips") {
                             val priorityBadge = priorityLabel(detail.summary.priority)
                             FlowRow(
@@ -516,8 +622,37 @@ fun TicketScreen(
                                     icon = if (detail.summary.ownership == TicketOwnership.AGENT) Icons.Default.SmartToy else Icons.Default.Person,
                                     tone = if (detail.summary.ownership == TicketOwnership.AGENT) Tone.FROST else if (detail.summary.ownership == TicketOwnership.UP_FOR_GRABS) Tone.NEUTRAL else Tone.INFO,
                                     compact = true,
-                                    modifier = Modifier.clickable { showOwnership = true },
+                                    modifier = Modifier
+                                        .clickable {
+                                            if (roster.isEmpty() && (caps.canAssignSupport || caps.canManageSupport)) {
+                                                scope.launch {
+                                                    val r = repository.getStaffRoster(forceRefresh = false)
+                                                    if (r is ApiResult.Ok) roster = r.value
+                                                }
+                                            }
+                                            showOwnership = true
+                                        }
+                                        .testTag("ticket_owner_chip"),
                                 )
+                                if (detail.access.manage || caps.canAssignSupport) {
+                                    StatusBadge(
+                                        text = if (detail.summary.ownership == TicketOwnership.UP_FOR_GRABS) "Assign / Claim" else "Assign",
+                                        icon = Icons.Default.PersonAddAlt1,
+                                        tone = Tone.INFO,
+                                        compact = true,
+                                        modifier = Modifier
+                                            .clickable {
+                                                if (roster.isEmpty()) {
+                                                    scope.launch {
+                                                        val r = repository.getStaffRoster(forceRefresh = false)
+                                                        if (r is ApiResult.Ok) roster = r.value
+                                                    }
+                                                }
+                                                showOwnership = true
+                                            }
+                                            .testTag("ticket_assign_button"),
+                                    )
+                                }
                                 if (detail.summary.escalatedAt != null) {
                                     StatusBadge(
                                         text = detail.summary.escalatedTo?.name?.let { "Escalated · $it" } ?: "Escalated",
@@ -631,6 +766,7 @@ fun TicketScreen(
                                 is TimelineEntry.MessageEntry -> MessageBubble(
                                     msg = entry.msg,
                                     personaName = detail.personaName,
+                                    playerDisplayName = playerDisplayName,
                                     attachments = entry.msg.attachmentIds.mapNotNull { attachmentMap[it.value] },
                                     onOpenAttachment = { att ->
                                         if (att.contentType.startsWith("image/")) {
@@ -649,8 +785,8 @@ fun TicketScreen(
                         Surface(
                             onClick = {
                                 scope.launch {
-                                    val count = timeline.size
-                                    if (count > 0) listState.animateScrollToItem(count)
+                                    val lastIdx = listState.layoutInfo.totalItemsCount - 1
+                                    if (lastIdx >= 0) listState.animateScrollToItem(lastIdx)
                                 }
                             },
                             shape = CircleShape,
@@ -682,6 +818,15 @@ fun TicketScreen(
         TicketActionsSheet(
             detail = ready,
             caps = caps,
+            onOpenOwnership = {
+                if (roster.isEmpty() && (caps.canAssignSupport || caps.canManageSupport)) {
+                    scope.launch {
+                        val r = repository.getStaffRoster(forceRefresh = false)
+                        if (r is ApiResult.Ok) roster = r.value
+                    }
+                }
+                showOwnership = true
+            },
             onResolveOrClose = {
                 if (ready.summary.status == TicketStatus.RESOLVED) showCloseConfirm = true
                 else { sendAndResolveMode = false; showResolveSheet = true }
@@ -1055,19 +1200,26 @@ fun TicketScreen(
 private fun LifecycleEventRow(event: TicketEventItem) {
     val kindLower = event.kind.lowercase()
     val summaryLower = event.summary.lowercase()
-    val (label, icon, tone) = when {
+    val (fallbackLabel, icon, tone) = when {
         kindLower.contains("hand") || summaryLower.contains("handed off") -> Triple("Handed off", Icons.Default.SwapHoriz, Tone.FROST)
         kindLower.contains("intake") || summaryLower.contains("intake") -> Triple("Intake", Icons.Default.SmartToy, Tone.INFO)
         kindLower.contains("human") || summaryLower.contains("human requested") -> Triple("Human requested", Icons.Default.Person, Tone.NOTE)
         kindLower.contains("escalat") -> Triple("Escalated", Icons.Default.NorthEast, Tone.FROST)
-        kindLower.contains("claim") || kindLower.contains("assign") -> Triple("Ownership", Icons.Default.Person, Tone.INFO)
+        kindLower.contains("claim") || kindLower.contains("assign") || kindLower == "takeover" -> Triple("Ownership", Icons.Default.Person, Tone.INFO)
         kindLower.contains("release") -> Triple("Released", Icons.Default.SwapHoriz, Tone.NEUTRAL)
-        kindLower.contains("pause") -> Triple("Frost paused", Icons.Default.PauseCircle, Tone.NOTE)
+        kindLower.contains("pause") -> Triple("Paused", Icons.Default.PauseCircle, Tone.NOTE)
+        kindLower.contains("rule") -> Triple("Rule", Icons.Default.Bolt, Tone.FROST)
         kindLower.contains("resolv") || kindLower.contains("close") -> Triple("Status", Icons.Default.CheckCircle, Tone.SUCCESS)
         else -> Triple(event.kind.replace('_', ' ').replaceFirstChar { it.uppercase() }, Icons.Outlined.Info, Tone.NEUTRAL)
     }
     val (bg, fg) = com.example.ui.components.toneColors(tone)
-    val actorSuffix = event.actorName?.takeIf { it.isNotBlank() && !event.summary.contains(it, ignoreCase = true) }?.let { " · $it" }.orEmpty()
+    val cleanSummary = event.summary.trim().takeIf {
+        it.isNotEmpty() && !it.equals(event.kind, ignoreCase = true)
+    } ?: fallbackLabel
+    val actorSuffix = event.actorName
+        ?.takeIf { it.isNotBlank() && !cleanSummary.contains(it, ignoreCase = true) }
+        ?.let { " · $it" }
+        .orEmpty()
 
     Row(
         modifier = Modifier
@@ -1086,7 +1238,7 @@ private fun LifecycleEventRow(event: TicketEventItem) {
         ) {
             Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(13.dp))
             Text(
-                text = "$label: ${event.summary}$actorSuffix",
+                text = "$cleanSummary$actorSuffix",
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
                 color = fg,
                 maxLines = 2,
@@ -1106,28 +1258,45 @@ private fun LifecycleEventRow(event: TicketEventItem) {
 private fun MessageBubble(
     msg: TicketMessage,
     personaName: String,
+    playerDisplayName: String?,
     attachments: List<AttachmentInfo>,
     onOpenAttachment: (AttachmentInfo) -> Unit,
     onLongOrMenu: () -> Unit,
 ) {
-    val isRight = msg.authorKind == AuthorKind.STAFF || msg.authorKind == AuthorKind.AGENT
+    val isRight = msg.authorKind == AuthorKind.STAFF || msg.authorKind == AuthorKind.AGENT || msg.authorKind == AuthorKind.AUTO
     val bubbleRadius = SupportTheme.config.bubbleRadiusDp.dp
 
     val (bg, fg) = when {
         msg.internal && msg.toAgent -> SupportTheme.colors.frostSurface to SupportTheme.colors.frostInk
         msg.internal -> SupportTheme.colors.noteSurface to SupportTheme.colors.noteInk
         msg.authorKind == AuthorKind.AGENT -> SupportTheme.colors.frostSurface to MaterialTheme.colorScheme.onBackground
+        msg.authorKind == AuthorKind.AUTO -> SupportTheme.colors.frostSurface.copy(alpha = 0.72f) to MaterialTheme.colorScheme.onBackground
         msg.authorKind == AuthorKind.STAFF -> SupportTheme.colors.outgoingBubble to MaterialTheme.colorScheme.onBackground
+        msg.authorKind == AuthorKind.UNKNOWN -> SupportTheme.colors.surfaceAlt to MaterialTheme.colorScheme.onBackground
         else -> SupportTheme.colors.incomingBubble to MaterialTheme.colorScheme.onBackground
+    }
+
+    val contactNameResolved = remember(msg.authorName, playerDisplayName) {
+        msg.authorName?.takeIf { it.isNotBlank() && !it.equals("player", ignoreCase = true) }
+            ?: playerDisplayName?.takeIf { it.isNotBlank() }
+            ?: "Player"
     }
 
     val authorLabel = when {
         msg.internal && msg.toAgent -> "Whisper to $personaName · ${msg.authorName ?: "Staff"}"
         msg.internal -> "Internal note · ${msg.authorName ?: "Staff"}"
         msg.authorKind == AuthorKind.AGENT -> personaName
+        msg.authorKind == AuthorKind.AUTO -> msg.authorName?.takeIf { it.isNotBlank() } ?: "Automated reply"
         msg.authorKind == AuthorKind.STAFF -> msg.authorName ?: "Staff"
         msg.authorKind == AuthorKind.SYSTEM -> "System"
-        else -> "${msg.authorName ?: "Player"} · ${msg.channel.label}"
+        msg.authorKind == AuthorKind.UNKNOWN -> msg.authorName?.takeIf { it.isNotBlank() } ?: "Message"
+        else -> contactNameResolved
+    }
+
+    val channelToShow = when {
+        msg.authorKind == AuthorKind.CONTACT && msg.onDiscord -> SupportChannel.DISCORD
+        msg.authorKind == AuthorKind.CONTACT && msg.channel != SupportChannel.UNKNOWN -> msg.channel
+        else -> null
     }
 
     if (msg.authorKind == AuthorKind.SYSTEM) {
@@ -1199,13 +1368,33 @@ private fun MessageBubble(
                             tint = fg,
                             modifier = Modifier.size(13.dp),
                         )
+                    } else if (msg.authorKind == AuthorKind.AUTO) {
+                        Icon(
+                            Icons.Default.Bolt,
+                            contentDescription = "Automated reply",
+                            tint = SupportTheme.colors.frostInk,
+                            modifier = Modifier.size(13.dp),
+                        )
                     }
                     Text(
                         authorLabel,
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 11.sp),
                         color = fg,
-                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
+                    if (msg.authorKind == AuthorKind.AUTO && !msg.internal) {
+                        StatusBadge("Auto-reply", Tone.FROST, compact = true)
+                    }
+                    if (channelToShow != null && !msg.internal) {
+                        ChannelIcon(
+                            channel = channelToShow,
+                            tint = SupportTheme.colors.mutedInk,
+                            sizeDp = 13,
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
                     Text(
                         MESSAGE_TIME_FMT.format(msg.createdAt),
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),

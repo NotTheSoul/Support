@@ -142,6 +142,7 @@ fun PolyfrostSupportRoot(
     val selectedEnv by viewModel.selectedEnvironment.collectAsStateWithLifecycle()
     val appearanceMode by viewModel.appearanceMode.collectAsStateWithLifecycle()
     val themeConfig by viewModel.themeConfig.collectAsStateWithLifecycle()
+    val logWordWrap by viewModel.logWordWrap.collectAsStateWithLifecycle()
     val streamState by viewModel.streamState.collectAsStateWithLifecycle()
     val queueFilter by viewModel.queueFilter.collectAsStateWithLifecycle()
     val browserUrl by viewModel.launchBrowserUrl.collectAsStateWithLifecycle()
@@ -164,6 +165,8 @@ fun PolyfrostSupportRoot(
                     container = container,
                     appearanceMode = appearanceMode,
                     themeConfig = themeConfig,
+                    logWordWrap = logWordWrap,
+                    onSetLogWordWrap = viewModel::setLogWordWrap,
                     streamState = streamState,
                     queueFilter = queueFilter,
                     pendingDeepLink = pendingDeepLink,
@@ -204,6 +207,8 @@ private fun AuthenticatedWorkspace(
     container: AppContainer,
     appearanceMode: AppearanceMode,
     themeConfig: CustomThemeConfig,
+    logWordWrap: Boolean,
+    onSetLogWordWrap: (Boolean) -> Unit,
     streamState: StreamBannerState,
     queueFilter: TicketFilter,
     pendingDeepLink: TicketId?,
@@ -363,6 +368,7 @@ private fun AuthenticatedWorkspace(
                                                 ticketId = active,
                                                 repository = container.repository,
                                                 caps = caps,
+                                                isStreamConnected = streamState is StreamBannerState.Connected,
                                                 onBack = { selectedDetailTicket = null },
                                                 onOpenDetails = { navController.navigate(SupportRoutes.ticketDetails(it.value)) },
                                                 onOpenSplit = { navController.navigate(SupportRoutes.ticketSplit(it.value)) },
@@ -435,6 +441,7 @@ private fun AuthenticatedWorkspace(
                                 ticketId = tid,
                                 repository = container.repository,
                                 caps = caps,
+                                isStreamConnected = streamState is StreamBannerState.Connected,
                                 onBack = { navController.popBackStack() },
                                 onOpenDetails = { navController.navigate(SupportRoutes.ticketDetails(it.value)) },
                                 onOpenSplit = { navController.navigate(SupportRoutes.ticketSplit(it.value)) },
@@ -457,6 +464,8 @@ private fun AuthenticatedWorkspace(
                             TicketDetailsScreen(
                                 ticketId = tid,
                                 repository = container.repository,
+                                caps = caps,
+                                onShowMessage = onShowMessage,
                                 onBack = { navController.popBackStack() },
                                 onOpenEditFields = { navController.navigate(SupportRoutes.ticketEdit(tid.value)) },
                                 onOpenPlayer = { navController.navigate(SupportRoutes.ticketPlayer(tid.value)) },
@@ -560,7 +569,15 @@ private fun AuthenticatedWorkspace(
                         ) { entry ->
                             val aid = AttachmentId(Uri.decode(entry.arguments?.getString("attachmentId").orEmpty()))
                             val fn = Uri.decode(entry.arguments?.getString("fileName").orEmpty())
-                            LogViewerScreen(aid, fn, container.repository, { navController.popBackStack() }, onShowMessage)
+                            LogViewerScreen(
+                                attachmentId = aid,
+                                fileName = fn,
+                                repository = container.repository,
+                                wrapLines = logWordWrap,
+                                onToggleWrapLines = onSetLogWordWrap,
+                                onBack = { navController.popBackStack() },
+                                onShowMessage = onShowMessage,
+                            )
                         }
 
                         composable(

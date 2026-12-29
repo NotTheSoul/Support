@@ -32,15 +32,22 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -139,24 +146,60 @@ fun QueueFilterSheet(
     var source by remember(initial) { mutableStateOf(initial.source) }
     var ownership by remember(initial) { mutableStateOf(initial.ownershipOverride) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    var closing by remember { mutableStateOf(false) }
+
+    fun dismissSmoothly(after: (() -> Unit)? = null) {
+        if (closing) return
+        closing = true
+        focusManager.clearFocus(force = true)
+        keyboard?.hide()
+        scope.launch {
+            runCatching { sheetState.hide() }
+            after?.invoke()
+            onDismiss()
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = {
+            if (!closing) {
+                closing = true
+                focusManager.clearFocus(force = true)
+                keyboard?.hide()
+                onDismiss()
+            }
+        },
+        sheetState = sheetState,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Find tickets", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Close") }
+                IconButton(onClick = { dismissSmoothly() }) { Icon(Icons.Default.Close, contentDescription = "Close") }
             }
-            Text(
-                "Searches identities, subjects, and ticket numbers. The server does not search message text.",
-                style = MaterialTheme.typography.bodySmall,
-                color = SupportTheme.colors.mutedInk,
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    "Searches identities, subjects, and ticket numbers. The server does not search message text.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SupportTheme.colors.mutedInk,
+                )
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
@@ -220,6 +263,7 @@ fun QueueFilterSheet(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -227,25 +271,22 @@ fun QueueFilterSheet(
                 SecondaryPillButton(
                     text = "Clear",
                     onClick = {
-                        onApply(TicketFilter(view = initial.view))
-                        onDismiss()
+                        dismissSmoothly { onApply(TicketFilter(view = initial.view)) }
                     },
                     modifier = Modifier.weight(1f),
                 )
                 PrimaryPillButton(
                     text = "Show tickets",
                     onClick = {
-                        onApply(
-                            initial.copy(
-                                query = query.trim(),
-                                category = category.trim().ifBlank { null },
-                                source = source,
-                                ownershipOverride = ownership,
-                                tag = tag.trim().ifBlank { null },
-                                language = language.trim().ifBlank { null },
-                            ),
+                        val nextFilter = initial.copy(
+                            query = query.trim(),
+                            category = category.trim().ifBlank { null },
+                            source = source,
+                            ownershipOverride = ownership,
+                            tag = tag.trim().ifBlank { null },
+                            language = language.trim().ifBlank { null },
                         )
-                        onDismiss()
+                        dismissSmoothly { onApply(nextFilter) }
                     },
                     testTag = "apply_filters_button",
                     modifier = Modifier.weight(1.4f),
@@ -384,13 +425,41 @@ fun TicketLabelsSheet(
         tagDraft = ""
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    var closing by remember { mutableStateOf(false) }
+
+    fun dismissSmoothly() {
+        if (closing || saving) return
+        closing = true
+        focusManager.clearFocus(force = true)
+        keyboard?.hide()
+        scope.launch {
+            runCatching { sheetState.hide() }
+            onDismiss()
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = {
+            if (!closing && !saving) {
+                closing = true
+                focusManager.clearFocus(force = true)
+                keyboard?.hide()
+                onDismiss()
+            }
+        },
+        sheetState = sheetState,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 18.dp)
-                .padding(bottom = 24.dp),
+                .padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -403,8 +472,15 @@ fun TicketLabelsSheet(
                         maxLines = 1,
                     )
                 }
-                IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Close") }
+                IconButton(onClick = { dismissSmoothly() }) { Icon(Icons.Default.Close, contentDescription = "Close") }
             }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
 
             Text("Status", style = MaterialTheme.typography.labelLarge, color = SupportTheme.colors.mutedInk)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -472,17 +548,21 @@ fun TicketLabelsSheet(
                 )
             }
 
+            }
+
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 SecondaryPillButton(
                     text = "Cancel",
                     enabled = !saving,
-                    onClick = onDismiss,
+                    onClick = { dismissSmoothly() },
                     modifier = Modifier.weight(1f),
                 )
                 PrimaryPillButton(
                     text = if (saving) "Saving…" else "Save labels",
                     enabled = !saving,
                     onClick = {
+                        focusManager.clearFocus(force = true)
+                        keyboard?.hide()
                         if (tagDraft.trim().removePrefix("#").isNotEmpty()) addDraftTag()
                         onSave(status, priority, category.trim().ifBlank { null }, tags)
                     },
