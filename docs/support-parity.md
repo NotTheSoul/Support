@@ -11,7 +11,7 @@
 | Capability | Endpoint / Contract | Status | Notes |
 | --- | --- | --- | --- |
 | Native Microsoft PKCE sign-in | `POST /v1/mobile/support/authorizations`, `POST /v1/mobile/support/token`, `POST /v1/mobile/support/logout` | **Blocked by deployment** | Not yet present in `plus-backend@99fc2fec`. App honestly shows `BlockedByDeployment` setup instructions on HTTP 404/405. |
-| Verified App Links | `https://plus.polyfrost.org/.well-known/assetlinks.json` (and `plus-staging.polyfrost.org`) | **Blocked by deployment** | Must serve SHA-256 fingerprint of the release signing key for `com.aistudio.polyfrostsupport.pfkvwz`. |
+| Verified App Links | `https://plus.polyfrost.org/.well-known/assetlinks.json` (and `plus-staging.polyfrost.org`) | **Blocked by deployment** | Must serve SHA-256 fingerprint of the release signing key for `dev.soul.support`. |
 | Background push alerts | Native FCM extension | **Not yet deployed** | App uses authenticated foreground-only SSE (`GET /v1/admin/support/events`) and preserves server-side preferences via `PUT /v1/admin/support/me/status`. Never sends Android tokens to Web Push `/me/push`. |
 | Identity & permissions | `GET /v1/me` (`Perm` bits 0, 11, 17–22, 24–26) | **Implemented** | Strict unsigned decimal 64-bit parsing; `SUPPORT_AGENT` alone cannot enter. |
 | Connected clients | `GET/PATCH/DELETE /v1/oauth/grants` | **Implemented** | Independent from Android app session; revoke confirmation. |
@@ -35,7 +35,7 @@
    - `POST /v1/mobile/support/authorizations` returning `{ "authorization_url": "https://..." }`
    - `POST /v1/mobile/support/token` exchanging `{ code, code_verifier, redirect_uri, client_id }` for `{ access_token }` (`TokenAccess::Dashboard` or dedicated scoped mobile PASETO)
    - `POST /v1/mobile/support/logout` revoking the session token
-2. Host `/.well-known/assetlinks.json` on `plus.polyfrost.org` and `plus-staging.polyfrost.org` matching `com.aistudio.polyfrostsupport.pfkvwz` and the release signing certificate SHA-256.
+2. Host `/.well-known/assetlinks.json` on `plus.polyfrost.org` and `plus-staging.polyfrost.org` matching `dev.soul.support` and the release signing certificate SHA-256.
 3. Optional: add an FCM device registration endpoint to deliver background Android alerts beyond foreground SSE.
 
 ## Attribution & Licensing

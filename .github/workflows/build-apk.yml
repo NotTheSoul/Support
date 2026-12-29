@@ -1,4 +1,4 @@
-name: Build Debug APK
+name: Build Release APK
 
 on:
   push:
@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build:
-    name: Assemble debug APK
+    name: Assemble optimized release APK
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -34,7 +34,6 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
-          # The legacy "tools" package is no longer available from Google.
           packages: "platform-tools"
           accept-android-sdk-licenses: true
           log-accepted-android-sdk-licenses: false
@@ -55,36 +54,50 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
-          # An empty value lets the project's wrapper manage the distribution.
           gradle-version: ${{ steps.gradle.outputs.version }}
 
-      - name: Generate debug keystore if missing
+      - name: Prepare signing keystore
+        id: signing
         shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [[ ! -f debug.keystore ]]; then
+          if [[ -n "$KEYSTORE_BASE64" && -n "$STORE_PASSWORD" && -n "$KEY_PASSWORD" ]]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+            echo "store_password=$STORE_PASSWORD" >> "$GITHUB_OUTPUT"
+            echo "key_password=$KEY_PASSWORD" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No release keystore secrets set; signing R8 release APK with a local dev upload key."
             keytool -genkeypair -noprompt \
-              -keystore debug.keystore \
+              -keystore my-upload-key.jks \
               -storepass android \
-              -alias androiddebugkey \
+              -alias upload \
               -keypass android \
               -keyalg RSA \
               -keysize 2048 \
               -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+              -dname "CN=Dev Soul Support,O=Soul,C=US"
+            echo "store_password=android" >> "$GITHUB_OUTPUT"
+            echo "key_password=android" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build debug APK
+      - name: Build optimized release APK
         shell: bash
         env:
           GRADLE_CMD: ${{ steps.gradle.outputs.command }}
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ steps.signing.outputs.store_password }}
+          KEY_PASSWORD: ${{ steps.signing.outputs.key_password }}
         run: |
-          "$GRADLE_CMD" :app:assembleDebug \
+          "$GRADLE_CMD" :app:assembleRelease \
             --no-daemon --stacktrace --console=plain
 
-      - name: Upload debug APK artifact
+      - name: Upload release APK artifact
         uses: actions/upload-artifact@v7
         with:
-          name: polyfrost-support-debug-apk
-          path: app/build/outputs/apk/**/debug/*.apk
+          name: dev-soul-support-release-apk
+          path: app/build/outputs/apk/**/release/*.apk
           if-no-files-found: error
           retention-days: 30
