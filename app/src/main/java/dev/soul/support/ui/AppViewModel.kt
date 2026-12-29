@@ -14,6 +14,7 @@ import dev.soul.support.core.model.TicketId
 import dev.soul.support.core.network.BackendEnvironment
 import dev.soul.support.core.network.SseStreamState
 import dev.soul.support.core.session.AuthState
+import dev.soul.support.core.session.PreferencesStore
 import dev.soul.support.data.support.InvalidationSignal
 import dev.soul.support.ui.theme.AppearanceMode
 import dev.soul.support.ui.theme.CustomThemeConfig
@@ -50,6 +51,9 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     val logWordWrap: StateFlow<Boolean> = container.preferencesStore.logWordWrap
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
+    private val _localReadTimestamps = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val localReadTimestamps: StateFlow<Map<String, Long>> = _localReadTimestamps.asStateFlow()
+
     private val _streamState = MutableStateFlow<StreamBannerState>(StreamBannerState.Idle)
     val streamState: StateFlow<StreamBannerState> = _streamState.asStateFlow()
 
@@ -81,6 +85,19 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
             container.auth.restoreExistingSession(savedEnv)
             if (container.auth.state.value is AuthState.VerifyingAccess) {
                 container.auth.verifyAccess(savedEnv)
+            }
+        }
+        viewModelScope.launch {
+            container.preferencesStore.localReadTimestamps.collect { stored ->
+                if (stored.isNotEmpty()) {
+                    var merged = _localReadTimestamps.value
+                    for ((k, v) in stored) {
+                        merged = PreferencesStore.mergeReadTimestamp(merged, k, v)
+                    }
+                    if (merged !== _localReadTimestamps.value) {
+                        _localReadTimestamps.value = merged
+                    }
+                }
             }
         }
         viewModelScope.launch {
@@ -126,6 +143,15 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setLogWordWrap(enabled: Boolean) {
         viewModelScope.launch { container.preferencesStore.setLogWordWrap(enabled) }
+    }
+
+    fun markTicketRead(ticketId: TicketId, readThroughMs: Long) {
+        if (readThroughMs <= 0L) return
+        val scopeKey = "${selectedEnvironment.value.id}|${ticketId.value}"
+        val next = PreferencesStore.mergeReadTimestamp(_localReadTimestamps.value, scopeKey, readThroughMs)
+        if (next === _localReadTimestamps.value) return
+        _localReadTimestamps.value = next
+        viewModelScope.launch { container.preferencesStore.markTicketRead(scopeKey, readThroughMs) }
     }
 
     fun updateQueueFilter(next: TicketFilter) {

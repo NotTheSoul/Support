@@ -729,6 +729,11 @@ object SupportJsonParsers {
         val arr = if (raw.trimStart().startsWith("[")) JSONArray(raw) else JSONObject(raw).optJSONArray("items") ?: JSONArray()
         return List(arr.length()) { i ->
             val s = arr.getJSONObject(i)
+            val online = when {
+                s.has("online") && !s.isNull("online") -> s.optBoolean("online")
+                s.has("is_online") && !s.isNull("is_online") -> s.optBoolean("is_online")
+                else -> null
+            }
             StaffRef(
                 id = StaffId(s.optInt("id", s.optInt("user_id"))),
                 name = s.optCleanString("name") ?: s.optCleanString("username") ?: "Staff",
@@ -736,6 +741,7 @@ object SupportJsonParsers {
                 awayNote = s.optCleanString("away_note"),
                 claims = s.optInt("claims", 0),
                 maxClaims = s.optInt("max_claims", 10),
+                online = online,
             )
         }
     }

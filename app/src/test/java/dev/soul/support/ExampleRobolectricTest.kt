@@ -143,4 +143,42 @@ class ExampleRobolectricTest {
     assertEquals("Reading latest.log", summary.agentStep)
     assertEquals(listOf("Sky"), summary.typingActors)
   }
+
+  @Test
+  fun `local read map merges monotonically prunes oldest and round trips json`() {
+    val store = dev.soul.support.core.session.PreferencesStore.Companion
+    var map = emptyMap<String, Long>()
+    map = store.mergeReadTimestamp(map, "prod|t1", 100L, maxEntries = 3)
+    map = store.mergeReadTimestamp(map, "prod|t2", 200L, maxEntries = 3)
+    map = store.mergeReadTimestamp(map, "prod|t3", 300L, maxEntries = 3)
+    // Older timestamp must not downgrade existing read marker
+    val unchanged = store.mergeReadTimestamp(map, "prod|t2", 150L, maxEntries = 3)
+    assertEquals(200L, unchanged["prod|t2"])
+
+    // Adding a 4th entry prunes the oldest (prod|t1)
+    map = store.mergeReadTimestamp(map, "prod|t4", 400L, maxEntries = 3)
+    assertEquals(3, map.size)
+    assertEquals(null, map["prod|t1"])
+    assertEquals(400L, map["prod|t4"])
+
+    val decoded = store.decodeReadMap(store.encodeReadMap(map, maxEntries = 3))
+    assertEquals(map, decoded)
+    assertEquals(emptyMap<String, Long>(), store.decodeReadMap("{broken"))
+  }
+
+  @Test
+  fun `parseStaffRoster reads optional online field without fabricating missing values`() {
+    val raw = """
+      [
+        { "id": 1, "name": "Alex", "claims": 3, "max_claims": 10, "online": true },
+        { "id": 2, "name": "Sam", "claims": 1, "max_claims": 8, "is_online": false },
+        { "id": 3, "name": "Sky", "claims": 0, "max_claims": 5 }
+      ]
+    """.trimIndent()
+    val roster = dev.soul.support.data.support.SupportJsonParsers.parseStaffRoster(raw)
+    assertEquals(3, roster.size)
+    assertEquals(true, roster[0].online)
+    assertEquals(false, roster[1].online)
+    assertEquals(null, roster[2].online)
+  }
 }

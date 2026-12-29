@@ -151,6 +151,7 @@ data class StaffRef(
     val awayNote: String? = null,
     val claims: Int = 0,
     val maxClaims: Int = 10,
+    val online: Boolean? = null,
 )
 
 data class HandoverRequestInfo(
@@ -221,6 +222,32 @@ fun minecraftHeadUrl(uuid: String?, sizePx: Int = 64): String? {
     if (!HEX_32_REGEX.matches(clean)) return null
     val clamped = sizePx.coerceIn(16, 256)
     return "https://crafatar.com/avatars/${clean.lowercase()}?size=$clamped&overlay"
+}
+
+/**
+ * Evaluates effective unread state purely from local read history and server metadata.
+ * - If the ticket has never been read locally, honor the backend's unread flag.
+ * - If the user already read the ticket through [lastReadAtMs], only mark it unread again
+ *   when [ticketUpdatedAtMs] advances strictly past [lastReadAtMs].
+ */
+fun isTicketEffectivelyUnread(
+    backendUnread: Boolean,
+    ticketUpdatedAtMs: Long,
+    lastReadAtMs: Long?,
+): Boolean = when {
+    lastReadAtMs == null -> backendUnread
+    ticketUpdatedAtMs > lastReadAtMs -> true
+    else -> false
+}
+
+/**
+ * Latest server-side timestamp observed while reading a ticket detail, avoiding local
+ * device clock skew suppressing future server messages.
+ */
+fun ticketReadThroughEpochMs(detail: TicketDetail): Long {
+    val updated = detail.summary.updatedAt.toEpochMilli()
+    val latestMsg = detail.messages.maxOfOrNull { it.createdAt.toEpochMilli() } ?: 0L
+    return maxOf(updated, latestMsg)
 }
 
 data class AttachmentInfo(

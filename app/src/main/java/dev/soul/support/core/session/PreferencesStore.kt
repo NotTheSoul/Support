@@ -10,11 +10,13 @@ import dev.soul.support.ui.theme.AppearanceMode
 import dev.soul.support.ui.theme.CustomThemeConfig
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONObject
 
 private val Context.supportPrefsDataStore by preferencesDataStore(name = "polyfrost_support_prefs")
 
 /**
- * Stores strictly non-sensitive UI preferences (theme config, appearance & selected environment).
+ * Stores strictly non-sensitive UI preferences (theme config, appearance, selected environment,
+ * and local ticket read timestamps keyed by "envId|ticketId").
  * Never stores bearer tokens, PKCE verifiers, drafts, or staff/player data.
  */
 class PreferencesStore(private val context: Context) {
@@ -23,6 +25,7 @@ class PreferencesStore(private val context: Context) {
     private val keyEnvironment = stringPreferencesKey("environment_id")
     private val keyLastQueueView = stringPreferencesKey("last_queue_view")
     private val keyLogWordWrap = booleanPreferencesKey("log_word_wrap")
+    private val keyLocalReadTimestamps = stringPreferencesKey("local_read_timestamps")
 
     val appearanceMode: Flow<AppearanceMode> = context.supportPrefsDataStore.data.map { prefs ->
         val raw = prefs[keyAppearance]
@@ -52,6 +55,10 @@ class PreferencesStore(private val context: Context) {
         prefs[keyLogWordWrap] ?: false
     }
 
+    val localReadTimestamps: Flow<Map<String, Long>> = context.supportPrefsDataStore.data.map { prefs ->
+        decodeReadMap(prefs[keyLocalReadTimestamps])
+    }
+
     suspend fun setAppearanceMode(mode: AppearanceMode) {
         context.supportPrefsDataStore.edit { prefs ->
             prefs[keyAppearance] = mode.name
@@ -77,5 +84,71 @@ class PreferencesStore(private val context: Context) {
 
     suspend fun setLogWordWrap(enabled: Boolean) {
         context.supportPrefsDataStore.edit { it[keyLogWordWrap] = enabled }
+    }
+
+    suspend fun markTicketRead(scopeKey: String, readThroughMs: Long) {
+        if (scopeKey.isBlank() || readThroughMs <= 0L) return
+        context.supportPrefsDataStore.edit { prefs ->
+            val current = decodeReadMap(prefs[keyLocalReadTimestamps])
+            val merged = mergeReadTimestamp(current, scopeKey, readThroughMs)
+            if (merged !== current) {
+                prefs[keyLocalReadTimestamps] = encodeReadMap(merged)
+            }
+        }
+    }
+
+    companion object {
+        const val MAX_LOCAL_READ_ENTRIES = 500
+
+        fun decodeReadMap(raw: String?): Map<String, Long> {
+            if (raw.isNullOrBlank()) return emptyMap()
+            return runCatching {
+                val obj = JSONObject(raw)
+                val out = HashMap<String, Long>(obj.length())
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = obj.optLong(k, -1L)
+                    if (k.isNotBlank() && v >= 0L) {
+                        out[k] = v
+                    }
+                }
+                out
+            }.getOrDefault(emptyMap())
+        }
+
+        fun mergeReadTimestamp(
+            current: Map<String, Long>,
+            scopeKey: String,
+            readThroughMs: Long,
+            maxEntries: Int = MAX_LOCAL_READ_ENTRIES,
+        ): Map<String, Long> {
+            val prev = current[scopeKey]
+            if (prev != null && prev >= readThroughMs) return current
+            val next = HashMap<String, Long>(current.size + 1)
+            next.putAll(current)
+            next[scopeKey] = readThroughMs
+            return if (next.size <= maxEntries) {
+                next
+            } else {
+                next.entries
+                    .sortedByDescending { it.value }
+                    .take(maxEntries)
+                    .associateTo(HashMap(maxEntries)) { it.key to it.value }
+            }
+        }
+
+        fun encodeReadMap(map: Map<String, Long>, maxEntries: Int = MAX_LOCAL_READ_ENTRIES): String {
+            val trimmed = if (map.size <= maxEntries) {
+                map.entries
+            } else {
+                map.entries.sortedByDescending { it.value }.take(maxEntries)
+            }
+            val obj = JSONObject()
+            for ((k, v) in trimmed) {
+                obj.put(k, v)
+            }
+            return obj.toString()
+        }
     }
 }

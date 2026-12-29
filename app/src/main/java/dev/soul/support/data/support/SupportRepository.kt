@@ -184,6 +184,7 @@ class SupportRepository(
     private val staffRosterCache = ConcurrentHashMap<String, CacheEntry<List<StaffRef>>>()
     private val macrosCache = ConcurrentHashMap<String, CacheEntry<List<MacroInfo>>>()
     private val incidentsCache = ConcurrentHashMap<String, CacheEntry<List<IncidentInfo>>>()
+    private val statsCache = ConcurrentHashMap<String, CacheEntry<SupportStatsInfo>>()
     private data class ContactAvatarInfo(val minecraftUuid: String?, val linked: Boolean, val displayName: String?)
     private val contactAvatarCache = ConcurrentHashMap<String, ContactAvatarInfo>()
 
@@ -302,6 +303,12 @@ class SupportRepository(
     fun isIncidentsFresh(status: String? = null): Boolean =
         incidentsCache[incidentsCacheKey(status)]?.isFresh(clockMs(), CACHE_TTL_MS) == true
 
+    fun peekStats(days: Int, projectId: ProjectId? = null, category: String? = null): SupportStatsInfo? =
+        statsCache[statsCacheKey(days, projectId, category)]?.data
+
+    private fun statsCacheKey(days: Int, projectId: ProjectId?, category: String?): String =
+        "${sessionScopeKey()}|$days|${projectId?.value.orEmpty()}|${category.orEmpty()}"
+
     fun clearSessionCaches() {
         drafts.clear()
         ticketListCache.clear()
@@ -311,6 +318,7 @@ class SupportRepository(
         staffRosterCache.clear()
         macrosCache.clear()
         incidentsCache.clear()
+        statsCache.clear()
         contactAvatarCache.clear()
     }
 
@@ -1300,8 +1308,19 @@ class SupportRepository(
         }
     }
 
-    suspend fun getStats(days: Int, projectId: ProjectId? = null, category: String? = null): ApiResult<SupportStatsInfo> =
-        execute { api ->
+    suspend fun getStats(
+        days: Int,
+        projectId: ProjectId? = null,
+        category: String? = null,
+        forceRefresh: Boolean = false,
+    ): ApiResult<SupportStatsInfo> {
+        val cacheKey = statsCacheKey(days, projectId, category)
+        if (!forceRefresh) {
+            statsCache[cacheKey]?.takeIf { it.isFresh(clockMs(), CACHE_TTL_MS) }?.let {
+                return ApiResult.Ok(it.data)
+            }
+        }
+        return execute { api ->
             val now = Instant.now()
             val from = now.minusSeconds(days.toLong() * 86_400L)
             val q = buildMap {
@@ -1312,11 +1331,14 @@ class SupportRepository(
             }
             when (val r = safeApiCall { api.getStats(q) }) {
                 is ApiResult.Ok -> runCatching {
-                    ApiResult.Ok(SupportJsonParsers.parseStats(r.value?.string().orEmpty(), "Last $days days (UTC)"))
+                    val parsed = SupportJsonParsers.parseStats(r.value?.string().orEmpty(), "Last $days days (UTC)")
+                    statsCache[cacheKey] = CacheEntry(parsed, clockMs())
+                    ApiResult.Ok(parsed)
                 }.getOrElse { ApiResult.Err(0, ApiErrorKind.MALFORMED, null, "Malformed statistics.") }
                 is ApiResult.Err -> r
             }
         }
+    }
 
     // --- 8 Settings Destinations ---
     suspend fun getRawJson(call: suspend (PolyfrostApiService) -> retrofit2.Response<okhttp3.ResponseBody>): ApiResult<String> =

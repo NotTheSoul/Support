@@ -95,6 +95,8 @@ fun QueueScreen(
     onOpenReview: () -> Unit,
     onOpenIncidents: () -> Unit,
     onShowMessage: (String) -> Unit,
+    envId: String = "prod",
+    localReadTimestamps: Map<String, Long> = emptyMap(),
 ) {
     val scope = rememberCoroutineScope()
     val effectiveView = remember(filter.view, caps.hasFullQueue) {
@@ -497,10 +499,16 @@ fun QueueScreen(
                             contentType = { "ticket_row" },
                         ) { ticket ->
                             val liveTyping = liveTypingByTicket[ticket.id.value]
+                            val effectiveUnread = dev.soul.support.core.model.isTicketEffectivelyUnread(
+                                backendUnread = ticket.unread,
+                                ticketUpdatedAtMs = ticket.updatedAt.toEpochMilli(),
+                                lastReadAtMs = localReadTimestamps["$envId|${ticket.id.value}"],
+                            )
                             TicketListRow(
                                 ticket = ticket,
                                 now = now,
                                 selected = ticket.id == selectedTicketId,
+                                unreadOverride = effectiveUnread,
                                 liveTypingText = liveTyping?.first,
                                 liveTypingIsAgent = liveTyping?.second == true,
                                 onEditLabels = if (caps.canManageSupport) ({ labelsTarget = ticket }) else null,

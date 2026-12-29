@@ -457,12 +457,14 @@ fun TicketListRow(
     ticket: TicketSummary,
     now: Instant,
     selected: Boolean = false,
+    unreadOverride: Boolean? = null,
     liveTypingText: String? = null,
     liveTypingIsAgent: Boolean = false,
     onEditLabels: (() -> Unit)? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val isUnread = unreadOverride ?: ticket.unread
     val bg = if (selected) SupportTheme.colors.selectedSurface else Color.Transparent
     val priorityBadge = remember(ticket.priority) { priorityLabel(ticket.priority) }
     val ownerText = remember(ticket.escalatedAt, ticket.ownership, ticket.assigneeName) {
@@ -524,7 +526,7 @@ fun TicketListRow(
                     Text(
                         text = ticket.subject,
                         style = MaterialTheme.typography.titleSmall.copy(
-                            fontWeight = if (ticket.unread) FontWeight.SemiBold else FontWeight.Medium,
+                            fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Medium,
                             lineHeight = 18.sp,
                         ),
                         color = MaterialTheme.colorScheme.onBackground,
@@ -532,7 +534,7 @@ fun TicketListRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    if (ticket.unread) {
+                    if (isUnread) {
                         Box(
                             modifier = Modifier
                                 .size(UNREAD_DOT_SIZE)

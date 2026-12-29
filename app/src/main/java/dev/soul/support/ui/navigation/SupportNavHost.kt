@@ -143,6 +143,7 @@ fun PolyfrostSupportRoot(
     val appearanceMode by viewModel.appearanceMode.collectAsStateWithLifecycle()
     val themeConfig by viewModel.themeConfig.collectAsStateWithLifecycle()
     val logWordWrap by viewModel.logWordWrap.collectAsStateWithLifecycle()
+    val localReadTimestamps by viewModel.localReadTimestamps.collectAsStateWithLifecycle()
     val streamState by viewModel.streamState.collectAsStateWithLifecycle()
     val queueFilter by viewModel.queueFilter.collectAsStateWithLifecycle()
     val browserUrl by viewModel.launchBrowserUrl.collectAsStateWithLifecycle()
@@ -167,6 +168,8 @@ fun PolyfrostSupportRoot(
                     themeConfig = themeConfig,
                     logWordWrap = logWordWrap,
                     onSetLogWordWrap = viewModel::setLogWordWrap,
+                    localReadTimestamps = localReadTimestamps,
+                    onMarkTicketRead = viewModel::markTicketRead,
                     streamState = streamState,
                     queueFilter = queueFilter,
                     pendingDeepLink = pendingDeepLink,
@@ -209,6 +212,8 @@ private fun AuthenticatedWorkspace(
     themeConfig: CustomThemeConfig,
     logWordWrap: Boolean,
     onSetLogWordWrap: (Boolean) -> Unit,
+    localReadTimestamps: Map<String, Long>,
+    onMarkTicketRead: (TicketId, Long) -> Unit,
     streamState: StreamBannerState,
     queueFilter: TicketFilter,
     pendingDeepLink: TicketId?,
@@ -341,6 +346,9 @@ private fun AuthenticatedWorkspace(
                                 },
                                 onOpenAccount = { navController.navigate(SupportRoutes.ACCOUNT) },
                                 onOpenApproval = { navController.navigate(SupportRoutes.LIVE) },
+                                onOpenStats = { navController.navigate(SupportRoutes.STATS) },
+                                envId = env.id,
+                                localReadTimestamps = localReadTimestamps,
                             )
                         }
 
@@ -361,6 +369,8 @@ private fun AuthenticatedWorkspace(
                                             onOpenReview = { navController.navigate(SupportRoutes.REVIEW) },
                                             onOpenIncidents = { navController.navigate(SupportRoutes.INCIDENTS) },
                                             onShowMessage = onShowMessage,
+                                            envId = env.id,
+                                            localReadTimestamps = localReadTimestamps,
                                         )
                                     }
                                     VerticalDivider(color = SupportTheme.colors.divider)
@@ -383,6 +393,7 @@ private fun AuthenticatedWorkspace(
                                                 onOpenMacrosManager = { navController.navigate(SupportRoutes.MACROS) },
                                                 onOpenTicket = { selectedDetailTicket = it },
                                                 onShowMessage = onShowMessage,
+                                                onMarkTicketRead = onMarkTicketRead,
                                             )
                                         } else {
                                             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -404,6 +415,8 @@ private fun AuthenticatedWorkspace(
                                     onOpenReview = { navController.navigate(SupportRoutes.REVIEW) },
                                     onOpenIncidents = { navController.navigate(SupportRoutes.INCIDENTS) },
                                     onShowMessage = onShowMessage,
+                                    envId = env.id,
+                                    localReadTimestamps = localReadTimestamps,
                                 )
                             }
                         }
@@ -456,6 +469,7 @@ private fun AuthenticatedWorkspace(
                                 onOpenMacrosManager = { navController.navigate(SupportRoutes.MACROS) },
                                 onOpenTicket = { navController.navigate(SupportRoutes.ticket(it.value)) },
                                 onShowMessage = onShowMessage,
+                                onMarkTicketRead = onMarkTicketRead,
                             )
                         }
 

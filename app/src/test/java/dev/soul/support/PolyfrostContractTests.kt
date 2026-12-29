@@ -368,4 +368,19 @@ class PolyfrostContractTests {
         assertEquals("4 KB", dev.soul.support.ui.components.formatBytes(4096))
         assertEquals("1.5 MiB", dev.soul.support.ui.components.formatBytes(1_572_864))
     }
+
+    @Test
+    fun isTicketEffectivelyUnread_handlesBackendFlagLocalReadAndNewMessages() {
+        // Never read locally -> respects backend flag
+        assertTrue(dev.soul.support.core.model.isTicketEffectivelyUnread(backendUnread = true, ticketUpdatedAtMs = 1_000L, lastReadAtMs = null))
+        assertFalse(dev.soul.support.core.model.isTicketEffectivelyUnread(backendUnread = false, ticketUpdatedAtMs = 1_000L, lastReadAtMs = null))
+
+        // Already read through T1 -> stays read even if backend still reports unread=true
+        assertFalse(dev.soul.support.core.model.isTicketEffectivelyUnread(backendUnread = true, ticketUpdatedAtMs = 1_000L, lastReadAtMs = 1_000L))
+        assertFalse(dev.soul.support.core.model.isTicketEffectivelyUnread(backendUnread = true, ticketUpdatedAtMs = 900L, lastReadAtMs = 1_000L))
+
+        // Newer server update after last local read -> becomes unread again
+        assertTrue(dev.soul.support.core.model.isTicketEffectivelyUnread(backendUnread = false, ticketUpdatedAtMs = 1_001L, lastReadAtMs = 1_000L))
+        assertTrue(dev.soul.support.core.model.isTicketEffectivelyUnread(backendUnread = true, ticketUpdatedAtMs = 2_000L, lastReadAtMs = 1_000L))
+    }
 }

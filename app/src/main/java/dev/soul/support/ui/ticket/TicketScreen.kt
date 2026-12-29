@@ -161,6 +161,7 @@ fun TicketScreen(
     onOpenMacrosManager: () -> Unit,
     onOpenTicket: (TicketId) -> Unit,
     onShowMessage: (String) -> Unit,
+    onMarkTicketRead: (TicketId, Long) -> Unit = { _, _ -> },
 ) {
     val scope = rememberCoroutineScope()
     val cachedDetail = remember(ticketId) { repository.peekTicket(ticketId) }
@@ -223,6 +224,7 @@ fun TicketScreen(
         when (val r = repository.getTicket(ticketId, markRead, forceRefresh = forceRefresh)) {
             is ApiResult.Ok -> {
                 state = TicketUiState.Ready(r.value)
+                onMarkTicketRead(ticketId, dev.soul.support.core.model.ticketReadThroughEpochMs(r.value))
             }
             is ApiResult.Err -> {
                 state = if (r.kind == ApiErrorKind.NOT_FOUND || r.kind == ApiErrorKind.FORBIDDEN) {
@@ -240,6 +242,9 @@ fun TicketScreen(
 
     // SWR: cached detail renders instantly above; always revalidate from server so newer responses show up!
     LaunchedEffect(ticketId) {
+        cachedDetail?.let {
+            onMarkTicketRead(ticketId, dev.soul.support.core.model.ticketReadThroughEpochMs(it))
+        }
         loadTicket(markRead = true, forceRefresh = true)
         if (caps.canAssignSupport || caps.canManageSupport) {
             val r = repository.getStaffRoster(forceRefresh = false)
