@@ -1,0 +1,373 @@
+/// Workers: threads that wait on the network so that the screen never does. Java's own
+/// `HttpURLConnection` does the talking, with the phone's certificates.
+namespace support
+
+@target(os: "linux") @c_fn("sup_work") fn work(at: u64) -> u64 { provide { std.Unsafe } { provide { All } { work_on(at, false) } }; 0 }
+@target(os: "linux") @c_fn("sup_photo") fn photo(at: u64) -> u64 { provide { std.Unsafe } { provide { All } { work_on(at, true) } }; 0 }
+@target(os: "linux") @c_fn("sup_work_once") fn work_once(at: u64) { provide { std.Unsafe } { provide { All } { let h: Host = host(at); serve(h, at, h.jobs.out) } } }
+@target(os: "linux") @c_fn("sup_photo_once") fn photo_once(at: u64) { provide { std.Unsafe } { provide { All } { let h: Host = host(at); serve(h, at, h.photos.out) } } }
+
+/// A fault in one job ends `serve`, not the worker.
+priv fn work_on(at: u64, photos: bool) needs { All, std.Unsafe } {
+    let h: Host = host(at)
+    let _ = j_attach(h.vm)
+    while live(h, L_CLOSING) == 0 { Droid.run(if photos { Droid.photo_once().raw() } else { Droid.work_once().raw() }, at) }
+    j_detach(h.vm)
+}
+
+priv fn serve(h: Host, at: u64, fd: i32) needs { All, std.Unsafe } {
+    let env: u64 = j_attach(h.vm)
+    while true {
+        let l: Letter = match collect(fd) { .Some(x) => x, .None => { set_live(h, L_CLOSING, 1); return } }
+        j_enter(env)
+        match l.kind {
+            J_HTTP => do_http(h, env, l),
+            J_PHOTO => do_photo(h, env, l),
+            // These wait for minutes, so they get threads of their own.
+            J_STREAM => run_apart(Droid.stream_thread().raw(), at, l),
+            J_FILE => do_file(h, env, l),
+            J_UPLOAD => do_upload(h, env, l),
+            J_GALLERY => do_gallery(h, env, l),
+            _ => {},
+        }
+        let _ = j_threw(env)
+        j_leave(env)
+    }
+}
+
+/// `[host, a, length, body..]` in a block that the new thread frees.
+priv fn run_apart(run: u64, at: u64, l: Letter) needs { All, std.Unsafe } {
+    let b: u64 = Os.calloc(1, 24 + l.body.len())
+    poke(b, at)
+    poke(b + 8, l.a)
+    poke(b + 16, l.body.len())
+    if l.body.len() > 0 { let _ = Os.copy_in(b + 24, l.body, l.body.len()) }
+    let _ = Os.detach(start(run, b))
+}
+priv fn take_apart(b: u64) -> Letter needs { All, std.Unsafe } {
+    let n: u64 = peek(b + 16)
+    let body: Vec<u8> = Vec.filled(n, 0u8)
+    if n > 0 { let _ = Os.copy_out(mut body, b + 24, n) }
+    let l: Letter = Letter { kind: 0, a: peek(b + 8), b: peek(b), c: 0, body: move body }
+    Os.free(b)
+    l
+}
+
+// ── asking ──────────────────────────────────────────────────────────────────────────────────
+
+/// Opens a connection. `parts`: method, address, body, then names and values of headers.
+priv fn connect(env: u64, parts: Vec<str>, wait_ms: i32, read_ms: i32, cache: bool) -> u64 needs { All, std.Unsafe } {
+    let url: u64 = j_make(env, c"java/net/URL", c"(Ljava/lang/String;)V", [j_text(env, parts[1])])
+    if j_threw(env) || url == 0 { return 0 }
+    let c: u64 = j_get(env, url, c"openConnection", c"()Ljava/net/URLConnection;", [0])
+    if c == 0 { return 0 }
+    j_do(env, c, c"setRequestMethod", c"(Ljava/lang/String;)V", [j_text(env, parts[0])])
+    j_do(env, c, c"setConnectTimeout", c"(I)V", [ji(wait_ms)])
+    j_do(env, c, c"setReadTimeout", c"(I)V", [ji(read_ms)])
+    // A redirect would carry the session to wherever it points.
+    j_do(env, c, c"setInstanceFollowRedirects", c"(Z)V", [if cache { 1 } else { 0 }])
+    j_do(env, c, c"setUseCaches", c"(Z)V", [if cache { 1 } else { 0 }])
+    let i: u64 = 3
+    while i + 1 < parts.len() {
+        j_do(env, c, c"setRequestProperty", c"(Ljava/lang/String;Ljava/lang/String;)V", [j_text(env, parts[i]), j_text(env, parts[i + 1])])
+        i += 2
+    }
+    c
+}
+
+priv fn send_body(env: u64, c: u64, body: [u8]) needs { All, std.Unsafe } {
+    j_do(env, c, c"setDoOutput", c"(Z)V", [1])
+    j_do(env, c, c"setFixedLengthStreamingMode", c"(I)V", [ji(body.len().to_i32())])
+    let out: u64 = j_get(env, c, c"getOutputStream", c"()Ljava/io/OutputStream;", [0])
+    if out == 0 { return }
+    j_do(env, out, c"write", c"([B)V", [j_bytes(env, body)])
+    j_do(env, out, c"close", c"()V", [0])
+}
+
+/// Everything a stream has, up to `most` bytes.
+priv fn drink(env: u64, s: u64, most: u64) -> Vec<u8> needs { All, std.Unsafe } {
+    let out: Vec<u8> = []
+    if s == 0 { return out }
+    let a: u64 = j_room(env, 32768)
+    let read: u64 = j_method(env, j_class_of(env, s), c"read", c"([B)I")
+    while out.len() < most {
+        let n: i32 = j_int(env, s, read, [a])
+        if n < 0 || j_waits(env) { break }
+        j_take(env, a, n, mut out)
+    }
+    if !j_waits(env) { j_do(env, s, c"close", c"()V", [0]) }
+    out
+}
+
+fn answer_stream(env: u64, c: u64, status: i32) -> u64 needs { All, std.Unsafe } {
+    if status >= 400 { j_get(env, c, c"getErrorStream", c"()Ljava/io/InputStream;", [0]) } else { j_get(env, c, c"getInputStream", c"()Ljava/io/InputStream;", [0]) }
+}
+
+/// The value of the session cookie, if the answer sets it, and for how many seconds it is good.
+priv fn session_cookie(env: u64, c: u64) -> str needs { All, std.Unsafe } {
+    let i: i32 = 1
+    while i < 60 {
+        let k: u64 = j_get(env, c, c"getHeaderFieldKey", c"(I)Ljava/lang/String;", [ji(i)])
+        if k == 0 { break }
+        if ascii_same(j_str(env, k), "set-cookie") {
+            let v: str = j_str(env, j_get(env, c, c"getHeaderField", c"(I)Ljava/lang/String;", [ji(i)]))
+            if v.starts_with("__Host-plus_session=") { return v }
+        }
+        i += 1
+    }
+    ""
+}
+
+pub fn ascii_same(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if low(a.byte(i)) != low(b.byte(i)) { return false } }
+    true
+}
+pub fn low(b: u8) -> u8 { if b >= 65 && b <= 90 { b + 32 } else { b } }
+
+priv fn do_http(h: Host, env: u64, l: Letter) needs { All, std.Unsafe } {
+    let parts: Vec<str> = unpack(l.body)
+    let c: u64 = connect(env, parts, 10000, if l.b == 0 { 20000 } else { l.b.to_i32() }, false)
+    let status: i32 = 0
+    let cookie: str = ""
+    let after: str = ""
+    let body: str = ""
+    let bad: str = j_trouble(env)
+    if c != 0 && bad.is_empty() {
+        if !parts[2].is_empty() { send_body(env, c, std.bytes.of_str(parts[2])) }
+        else if parts[0] == "POST" || parts[0] == "PUT" || parts[0] == "PATCH" { send_body(env, c, []) }
+        bad = j_trouble(env)
+        if bad.is_empty() {
+            status = j_num(env, c, c"getResponseCode", c"()I", [0])
+            bad = j_trouble(env)
+        }
+        if bad.is_empty() && status > 0 {
+            cookie = session_cookie(env, c)
+            after = j_str(env, j_get(env, c, c"getHeaderField", c"(Ljava/lang/String;)Ljava/lang/String;", [j_text(env, "Retry-After")]))
+            body = std.text.from_utf8_lossy(drink(env, answer_stream(env, c, status), 48_000_000))
+            bad = j_trouble(env)
+            if !bad.is_empty() { status = 0 }
+        } else { status = 0 }
+    }
+    let answer: Vec<u8> = pack([cookie, after, bad, body])
+    post(h.app.in_, Letter { kind: R_HTTP, a: l.a, b: if status < 0 { 0 } else { status.to_u64() }, c: 0, body: move answer })
+}
+
+// ── pictures ────────────────────────────────────────────────────────────────────────────────
+
+/// The longest side a picture is kept at.
+priv const PHOTO_MOST: i32 = 2400
+
+priv fn do_photo(h: Host, env: u64, l: Letter) needs { All, std.Unsafe } {
+    let parts: Vec<str> = unpack(l.body)
+    if parts[1].starts_with("content://") { do_thumb(h, env, l.a, parts[1]); return }
+    let c: u64 = connect(env, parts, 10000, 25000, true)
+    let bmp: u64 = 0
+    let size: u64 = 0
+    if c != 0 && !j_threw(env) {
+        let status: i32 = j_num(env, c, c"getResponseCode", c"()I", [0])
+        if !j_threw(env) && status == 200 {
+            let raw: Vec<u8> = drink(env, answer_stream(env, c, 200), 40_000_000)
+            if !j_threw(env) && raw.len() > 0 {
+                let a: u64 = j_bytes(env, raw)
+                let o: u64 = j_make(env, c"android/graphics/BitmapFactory$$Options", c"()V", [0])
+                let sig: std.ffi.CStr = c"([BIILandroid/graphics/BitmapFactory$$Options;)Landroid/graphics/Bitmap;"
+                let ob: u64 = j_class_of(env, o)
+                j_flag(env, o, j_field(env, ob, c"inJustDecodeBounds", c"Z"), 1)
+                let _ = j_of(env, c"android/graphics/BitmapFactory", c"decodeByteArray", sig, [a, 0, ji(raw.len().to_i32()), o])
+                let w: i32 = j_read(env, o, c"outWidth")
+                let t: i32 = j_read(env, o, c"outHeight")
+                let k: i32 = 1
+                while w / k > PHOTO_MOST || t / k > PHOTO_MOST * 2 { k = k * 2 }
+                j_flag(env, o, j_field(env, ob, c"inJustDecodeBounds", c"Z"), 0)
+                j_set(env, o, c"inSampleSize", k)
+                let b: u64 = j_of(env, c"android/graphics/BitmapFactory", c"decodeByteArray", sig, [a, 0, ji(raw.len().to_i32()), o])
+                if !j_threw(env) && b != 0 {
+                    size = j_num(env, b, c"getWidth", c"()I", [0]).to_u64() | (j_num(env, b, c"getHeight", c"()I", [0]).to_u64() << 32)
+                    bmp = j_keep(env, b)
+                }
+            }
+        }
+    }
+    let _ = j_threw(env)
+    post(h.app.in_, letter(R_PHOTO, l.a, bmp, size))
+}
+
+/// A small version of one of the phone's own pictures, made by Android.
+priv fn do_thumb(h: Host, env: u64, id: u64, at: str) needs { All, std.Unsafe } {
+    let r: u64 = j_get(env, h.me, c"getContentResolver", c"()Landroid/content/ContentResolver;", [0])
+    let b: u64 = j_get(env, r, c"loadThumbnail", c"(Landroid/net/Uri;Landroid/util/Size;Landroid/os/CancellationSignal;)Landroid/graphics/Bitmap;", [phone_uri(env, at), j_make(env, c"android/util/Size", c"(II)V", [320, 320]), 0])
+    let size: u64 = 0
+    let bmp: u64 = 0
+    if !j_threw(env) && b != 0 {
+        size = j_num(env, b, c"getWidth", c"()I", [0]).to_u64() | (j_num(env, b, c"getHeight", c"()I", [0]).to_u64() << 32)
+        bmp = j_keep(env, b)
+    }
+    post(h.app.in_, letter(R_PHOTO, id, bmp, size))
+}
+priv fn phone_uri(env: u64, at: str) -> u64 needs { All, std.Unsafe } { j_of(env, c"android/net/Uri", c"parse", c"(Ljava/lang/String;)Landroid/net/Uri;", [j_text(env, at)]) }
+
+/// Lists the newest pictures of the phone: `{"allowed":true,"items":[{"id":"12"}]}`.
+priv fn do_gallery(h: Host, env: u64, l: Letter) needs { All, std.Unsafe } {
+    let may: bool = false
+    for p in ["android.permission.READ_MEDIA_IMAGES", "android.permission.READ_MEDIA_VISUAL_USER_SELECTED", "android.permission.READ_EXTERNAL_STORAGE"] {
+        if j_num(env, h.me, c"checkSelfPermission", c"(Ljava/lang/String;)I", [j_text(env, p)]) == 0 { may = true }
+    }
+    let ids: Vec<str> = []
+    let bad: str = ""
+    if may {
+        let r: u64 = j_get(env, h.me, c"getContentResolver", c"()Landroid/content/ContentResolver;", [0])
+        let all: u64 = j_const(env, c"android/provider/MediaStore$$Images$$Media", c"EXTERNAL_CONTENT_URI", c"Landroid/net/Uri;")
+        let c: u64 = j_get(env, r, c"query", c"(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;", [all, j_texts(env, ["_id"]), 0, 0, j_text(env, "date_added DESC")])
+        while c != 0 && ids.len() < 120 && !j_waits(env) && j_yes(env, c, c"moveToNext", c"()Z", [0]) {
+            let t: u64 = j_get(env, c, c"getString", c"(I)Ljava/lang/String;", [0])
+            ids.push(j_str(env, t))
+            j_drop(env, t)
+        }
+        bad = j_trouble(env)
+        if c != 0 { j_do(env, c, c"close", c"()V", [0]) }
+    }
+    let answer: Vec<u8> = pack(["", "", bad, "{\"allowed\":${if may { "true" } else { "false" }},\"items\":${quotes(ids)}}"])
+    post(h.app.in_, Letter { kind: R_HTTP, a: l.a, b: 200, c: 0, body: move answer })
+}
+
+/// What an image file starts with says what it is, whatever its name.
+pub fn image_kind(b: Vec<u8>) -> str {
+    if b.len() < 12 { return "" }
+    if b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E { return "png" }
+    if b[0] == 0xFF && b[1] == 0xD8 { return "jpeg" }
+    if b[0] == 0x47 && b[1] == 0x49 && b[2] == 0x46 { return "gif" }
+    if b[0] == 0x52 && b[1] == 0x49 && b[2] == 0x46 && b[8] == 0x57 && b[9] == 0x45 { return "webp" }
+    ""
+}
+
+/// Uploads one of the phone's pictures. `parts`: method, address, the picture, then headers. What the
+/// backend wouldn't take, too big or another kind of file, becomes a JPEG first.
+priv fn do_upload(h: Host, env: u64, l: Letter) needs { All, std.Unsafe } {
+    let parts: Vec<str> = unpack(l.body)
+    let r: u64 = j_get(env, h.me, c"getContentResolver", c"()Landroid/content/ContentResolver;", [0])
+    let raw: Vec<u8> = drink(env, j_get(env, r, c"openInputStream", c"(Landroid/net/Uri;)Ljava/io/InputStream;", [phone_uri(env, parts[2])]), 80_000_000)
+    let bad: str = j_trouble(env)
+    let kind: str = image_kind(raw)
+    if bad.is_empty() && (raw.len() > 7_900_000 || kind.is_empty()) {
+        let o: u64 = j_make(env, c"android/graphics/BitmapFactory$$Options", c"()V", [0])
+        if raw.len() > 7_900_000 { j_set(env, o, c"inSampleSize", 2) }
+        let b: u64 = j_of(env, c"android/graphics/BitmapFactory", c"decodeByteArray", c"([BIILandroid/graphics/BitmapFactory$$Options;)Landroid/graphics/Bitmap;", [j_bytes(env, raw), 0, ji(raw.len().to_i32()), o])
+        let out: u64 = j_make(env, c"java/io/ByteArrayOutputStream", c"()V", [0])
+        if b != 0 {
+            let jpeg: u64 = j_const(env, c"android/graphics/Bitmap$$CompressFormat", c"JPEG", c"Landroid/graphics/Bitmap$$CompressFormat;")
+            let _ = j_yes(env, b, c"compress", c"(Landroid/graphics/Bitmap$$CompressFormat;ILjava/io/OutputStream;)Z", [jpeg, 88, out])
+            raw = j_all(env, j_get(env, out, c"toByteArray", c"()[B", [0]))
+            kind = "jpeg"
+        }
+        bad = j_trouble(env)
+    }
+    let status: u64 = 0
+    let body: str = ""
+    if kind.is_empty() || !bad.is_empty() { status = 1; body = "{\"message\":\"This picture can't be read.\"}" }
+    else {
+        let mark: str = "support-${l.a}-7f3a91c2d5"
+        let all: Vec<u8> = std.bytes.of_str("--$mark\r\nContent-Disposition: form-data; name=\"file\"; filename=\"picture.${if kind == "jpeg" { "jpg" } else { kind.clone() }}\"\r\nContent-Type: image/$kind\r\n\r\n")
+        all.push_bytes(raw)
+        all.push_bytes(std.bytes.of_str("\r\n--$mark--\r\n"))
+        let ask: Vec<str> = [parts[0].clone(), parts[1].clone(), "", "Content-Type", "multipart/form-data; boundary=$mark"]
+        for i in 3..parts.len() { ask.push(parts[i].clone()) }
+        let c: u64 = connect(env, ask, 10000, 60000, false)
+        if c != 0 && !j_waits(env) {
+            send_body(env, c, all)
+            let s: i32 = if j_waits(env) { 0 } else { j_num(env, c, c"getResponseCode", c"()I", [0]) }
+            if s > 0 && !j_waits(env) { body = std.text.from_utf8_lossy(drink(env, answer_stream(env, c, s), 4_000_000)); status = s.to_u64() }
+        }
+        bad = j_trouble(env)
+        if !bad.is_empty() { status = 0 }
+    }
+    post(h.app.in_, Letter { kind: R_HTTP, a: l.a, b: status, c: 0, body: pack(["", "", bad, body]) })
+}
+
+// ── saving a file to Downloads ──────────────────────────────────────────────────────────────
+
+/// body: method, address, "", the file's name, its type, then headers. b: 1 when the third part is the
+/// file itself and nothing has to be fetched.
+priv fn do_file(h: Host, env: u64, l: Letter) needs { All, std.Unsafe } {
+    let parts: Vec<str> = unpack(l.body)
+    let name: str = parts[3].clone()
+    let kind: str = parts[4].clone()
+    let raw: Vec<u8> = []
+    let status: u64 = 0
+    let bad: str = ""
+    if l.b == 1 { raw = std.bytes.of_str(parts[2]); status = 200 } else {
+        let ask: Vec<str> = [parts[0].clone(), parts[1].clone(), ""]
+        for i in 5..parts.len() { ask.push(parts[i].clone()) }
+        let c: u64 = connect(env, ask, 10000, 60000, false)
+        if c != 0 && !j_threw(env) {
+            let s: i32 = j_num(env, c, c"getResponseCode", c"()I", [0])
+            bad = j_trouble(env)
+            if bad.is_empty() && s > 0 {
+                status = s.to_u64()
+                raw = drink(env, answer_stream(env, c, s), 200_000_000)
+                bad = j_trouble(env)
+                if !bad.is_empty() { status = 0 }
+            }
+        }
+    }
+    let body: str = ""
+    if status == 200 {
+        let v: u64 = j_make(env, c"android/content/ContentValues", c"()V", [0])
+        let put_: std.ffi.CStr = c"(Ljava/lang/String;Ljava/lang/String;)V"
+        j_do(env, v, c"put", put_, [j_text(env, "_display_name"), j_text(env, name)])
+        j_do(env, v, c"put", put_, [j_text(env, "mime_type"), j_text(env, kind)])
+        let r: u64 = j_get(env, h.me, c"getContentResolver", c"()Landroid/content/ContentResolver;", [0])
+        let where_: u64 = j_const(env, c"android/provider/MediaStore$$Downloads", c"EXTERNAL_CONTENT_URI", c"Landroid/net/Uri;")
+        let u: u64 = j_get(env, r, c"insert", c"(Landroid/net/Uri;Landroid/content/ContentValues;)Landroid/net/Uri;", [where_, v])
+        if u != 0 && !j_waits(env) {
+            let out: u64 = j_get(env, r, c"openOutputStream", c"(Landroid/net/Uri;)Ljava/io/OutputStream;", [u])
+            if out != 0 && !j_waits(env) {
+                j_do(env, out, c"write", c"([B)V", [j_bytes(env, raw)])
+                j_do(env, out, c"close", c"()V", [0])
+            }
+        }
+        bad = j_trouble(env)
+        if u == 0 || !bad.is_empty() { status = 0 }
+    } else { body = std.text.from_utf8_lossy(raw) }
+    let answer: Vec<u8> = pack(["", "", bad, body])
+    post(h.app.in_, Letter { kind: R_HTTP, a: l.a, b: status, c: 0, body: move answer })
+}
+
+// ── the live stream ─────────────────────────────────────────────────────────────────────────
+
+@target(os: "linux") @c_fn("sup_stream") fn stream(b: u64) -> u64 { provide { std.Unsafe } { provide { All } { stream_on(b) } }; 0 }
+
+/// Reads until the stream ends or a newer one starts. Quiet for a minute and a half counts as ended:
+/// the server says something, if only a comment, far more often.
+priv fn stream_on(b: u64) needs { All, std.Unsafe } {
+    let l: Letter = take_apart(b)
+    let h: Host = host(l.b)
+    let env: u64 = j_attach(h.vm)
+    j_enter(env)
+    let parts: Vec<str> = unpack(l.body)
+    let status: u64 = 0
+    let c: u64 = connect(env, parts, 15000, 90000, false)
+    if c != 0 && !j_threw(env) {
+        let s: i32 = j_num(env, c, c"getResponseCode", c"()I", [0])
+        if !j_threw(env) && s > 0 { status = s.to_u64() }
+        if status == 200 {
+            post(h.app.in_, letter(R_STREAM, l.a, 1, 0))
+            let in_: u64 = j_get(env, c, c"getInputStream", c"()Ljava/io/InputStream;", [0])
+            let a: u64 = j_room(env, 16384)
+            let read: u64 = if in_ == 0 { 0 } else { j_method(env, j_class_of(env, in_), c"read", c"([B)I") }
+            while in_ != 0 && live(h, L_STREAM) == l.a && live(h, L_CLOSING) == 0 {
+                let n: i32 = j_int(env, in_, read, [a])
+                if j_threw(env) || n < 0 { break }
+                let got: Vec<u8> = []
+                j_take(env, a, n, mut got)
+                if live(h, L_STREAM) == l.a { post(h.app.in_, Letter { kind: R_STREAM, a: l.a, b: 0, c: 0, body: move got }) }
+            }
+        }
+        let _ = j_threw(env)
+        j_do(env, c, c"disconnect", c"()V", [0])
+    }
+    let _ = j_threw(env)
+    if live(h, L_CLOSING) == 0 { post(h.app.in_, letter(R_STREAM_END, l.a, status, 0)) }
+    j_leave(env)
+    j_detach(h.vm)
+}

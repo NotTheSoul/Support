@@ -1,0 +1,175 @@
+/// The parts of Android that are C functions, called by address, and where our own callbacks are.
+namespace support
+
+pub extern service Droid {
+    @indirect fn surface(f: u64, env: u64, window: u64) -> u64;
+    @indirect fn size(f: u64, window: u64) -> i32;
+    @indirect fn format(f: u64, activity: u64, format: i32);
+    @indirect fn here(f: u64) -> u64;
+    @indirect fn prepare(f: u64, opts: i32) -> u64;
+    @indirect fn watch(f: u64, looper: u64, fd: i32, ident: i32, events: i32, cb: u64, data: u64) -> i32;
+    @indirect fn unwatch(f: u64, looper: u64, fd: i32) -> i32;
+    @indirect fn wait(f: u64, ms: i32, fd: u64, events: u64, data: u64) -> i32;
+    @indirect fn next(f: u64, clock: u64, cb: u64, at: u64);
+    @indirect fn attach(f: u64, queue: u64, looper: u64, ident: i32, cb: u64, at: u64);
+    @indirect fn detach(f: u64, queue: u64);
+    @indirect fn event(f: u64, queue: u64, mut e: u64) -> i32;
+    @indirect fn before(f: u64, queue: u64, e: u64) -> i32;
+    @indirect fn finish(f: u64, queue: u64, e: u64, used: i32);
+    @indirect fn what(f: u64, e: u64) -> i32;
+    @indirect fn count(f: u64, e: u64) -> u64;
+    @indirect fn which(f: u64, e: u64, i: u64) -> i32;
+    @indirect fn place(f: u64, e: u64, i: u64) -> f32;
+    @indirect fn time(f: u64, e: u64) -> i64;
+    @indirect fn log(f: u64, level: i32, tag: std.ffi.CStr, @ptr text: [u8]) -> i32;
+    @indirect fn rate(f: u64, window: u64, hz: f32, kind: i32) -> i32;
+    @indirect fn run(f: u64, at: u64);
+
+    @target(os: "linux") @c_symbol("sup_on_resume") fn on_resume() -> std.ffi.CFn<fn(u64) -> ()>;
+    @target(os: "linux") @c_symbol("sup_on_pause") fn on_pause() -> std.ffi.CFn<fn(u64) -> ()>;
+    @target(os: "linux") @c_symbol("sup_on_destroy") fn on_destroy() -> std.ffi.CFn<fn(u64) -> ()>;
+    @target(os: "linux") @c_symbol("sup_on_config") fn on_config() -> std.ffi.CFn<fn(u64) -> ()>;
+    @target(os: "linux") @c_symbol("sup_on_focus") fn on_focus() -> std.ffi.CFn<fn(u64, i32) -> ()>;
+    @target(os: "linux") @c_symbol("sup_on_rect") fn on_rect() -> std.ffi.CFn<fn(u64, u64) -> ()>;
+    @target(os: "linux") @c_symbol("sup_on_window") fn on_window() -> std.ffi.CFn<fn(u64, u64) -> ()>;
+    @target(os: "linux") @c_symbol("sup_on_redraw") fn on_redraw() -> std.ffi.CFn<fn(u64, u64) -> ()>;
+    @target(os: "linux") @c_symbol("sup_on_window_gone") fn on_window_gone() -> std.ffi.CFn<fn(u64, u64) -> ()>;
+    @target(os: "linux") @c_symbol("sup_on_queue") fn on_queue() -> std.ffi.CFn<fn(u64, u64) -> ()>;
+    @target(os: "linux") @c_symbol("sup_on_queue_gone") fn on_queue_gone() -> std.ffi.CFn<fn(u64, u64) -> ()>;
+    @target(os: "linux") @c_symbol("sup_on_note") fn on_note() -> std.ffi.CFn<fn(i32, i32, u64) -> i32>;
+    @target(os: "linux") @c_symbol("sup_on_beat") fn on_beat() -> std.ffi.CFn<fn(i64, u64) -> ()>;
+    @target(os: "linux") @c_symbol("sup_on_frame") fn on_frame() -> std.ffi.CFn<fn(i64, u64) -> ()>;
+    @target(os: "linux") @c_symbol("sup_app") fn app_thread() -> std.ffi.CFn<fn(u64) -> u64>;
+    @target(os: "linux") @c_symbol("sup_app_once") fn app_once() -> std.ffi.CFn<fn(u64) -> ()>;
+    @target(os: "linux") @c_symbol("sup_work") fn work_thread() -> std.ffi.CFn<fn(u64) -> u64>;
+    @target(os: "linux") @c_symbol("sup_work_once") fn work_once() -> std.ffi.CFn<fn(u64) -> ()>;
+    @target(os: "linux") @c_symbol("sup_photo") fn photo_thread() -> std.ffi.CFn<fn(u64) -> u64>;
+    @target(os: "linux") @c_symbol("sup_photo_once") fn photo_once() -> std.ffi.CFn<fn(u64) -> ()>;
+    @target(os: "linux") @c_symbol("sup_stream") fn stream_thread() -> std.ffi.CFn<fn(u64) -> u64>;
+}
+
+pub bundle All = { Os, Droid, Jni }
+
+/// Addresses in `libandroid.so` and `liblog.so`.
+@repr(C) @derive(Copy)
+pub struct Ndk {
+    surface: u64, width: u64, height: u64, format: u64, rate: u64,
+    looper: u64, prepare: u64, watch: u64, unwatch: u64, wait: u64, clock: u64, next: u64,
+    attach: u64, detach: u64, event: u64, before: u64, finish: u64,
+    kind: u64, key: u64, key_act: u64, act: u64, count: u64, which: u64, x: u64, y: u64, time: u64,
+    log: u64,
+}
+
+pub fn find_ndk() -> Ndk needs { All, std.Unsafe } {
+    let a: u64 = Os.dlopen(c"libandroid.so", 2)
+    let l: u64 = Os.dlopen(c"liblog.so", 2)
+    Ndk {
+        surface: Os.dlsym(a, c"ANativeWindow_toSurface"), width: Os.dlsym(a, c"ANativeWindow_getWidth"), height: Os.dlsym(a, c"ANativeWindow_getHeight"),
+        format: Os.dlsym(a, c"ANativeActivity_setWindowFormat"), rate: Os.dlsym(a, c"ANativeWindow_setFrameRate"),
+        looper: Os.dlsym(a, c"ALooper_forThread"), prepare: Os.dlsym(a, c"ALooper_prepare"), watch: Os.dlsym(a, c"ALooper_addFd"),
+        unwatch: Os.dlsym(a, c"ALooper_removeFd"), wait: Os.dlsym(a, c"ALooper_pollOnce"),
+        clock: Os.dlsym(a, c"AChoreographer_getInstance"), next: Os.dlsym(a, c"AChoreographer_postFrameCallback"),
+        attach: Os.dlsym(a, c"AInputQueue_attachLooper"), detach: Os.dlsym(a, c"AInputQueue_detachLooper"),
+        event: Os.dlsym(a, c"AInputQueue_getEvent"), before: Os.dlsym(a, c"AInputQueue_preDispatchEvent"), finish: Os.dlsym(a, c"AInputQueue_finishEvent"),
+        kind: Os.dlsym(a, c"AInputEvent_getType"), key: Os.dlsym(a, c"AKeyEvent_getKeyCode"), key_act: Os.dlsym(a, c"AKeyEvent_getAction"),
+        act: Os.dlsym(a, c"AMotionEvent_getAction"), count: Os.dlsym(a, c"AMotionEvent_getPointerCount"), which: Os.dlsym(a, c"AMotionEvent_getPointerId"),
+        x: Os.dlsym(a, c"AMotionEvent_getX"), y: Os.dlsym(a, c"AMotionEvent_getY"), time: Os.dlsym(a, c"AMotionEvent_getEventTime"),
+        log: Os.dlsym(l, c"__android_log_write"),
+    }
+}
+
+/// What every thread knows. Written once, before the other threads start.
+@repr(C) @derive(Copy)
+pub struct Host {
+    ndk: Ndk,
+    vm: u64,
+    activity: u64,
+    /// `ANativeActivity`'s Java object, kept.
+    me: u64,
+    sdk: u64,
+    /// Letters to our thread, to Android's main one, to the workers, and "done" to the main one.
+    app: Pair,
+    main: Pair,
+    jobs: Pair,
+    photos: Pair,
+    done: Pair,
+    /// The main thread's own things, a `Desk`.
+    desk: u64,
+    /// Words that change while the app runs, below.
+    live: u64,
+    thread: u64,
+}
+
+pub fn host(at: u64) -> Host needs { std.Unsafe } { std.ffi.Ptr.from_raw<Host>(at).read() }
+
+// Places in `Host.live`.
+pub const L_FRAME: u64 = 0
+pub const L_FRAME_NS: u64 = 1
+/// The stream and the sign-in listener that may go on. An older one stops by itself.
+pub const L_STREAM: u64 = 2
+pub const L_CLOSING: u64 = 4
+// Kept so that our thread can start again after a fault.
+pub const L_WINDOW: u64 = 5
+pub const L_QUEUE: u64 = 6
+pub const L_SURFACE: u64 = 7
+pub const L_AWAKE: u64 = 8
+pub const L_FAULTS: u64 = 9
+pub const L_INSETS: u64 = 10
+pub const L_IME: u64 = 11
+pub const L_PEN: u64 = 12
+/// The touch being handled. Android gives up on an app that never hands one back.
+pub const L_EVENT: u64 = 13
+
+@inline pub fn live(h: Host, i: u64) -> u64 needs { std.Unsafe } { peek(h.live + i * 8) }
+@inline pub fn set_live(h: Host, i: u64, v: u64) needs { std.Unsafe } { poke(h.live + i * 8, v) }
+
+pub fn say_log(h: Host, s: str) needs { All } {
+    let b: Vec<u8> = std.bytes.of_str(s)
+    b.push(0)
+    let _ = Droid.log(h.ndk.log, 5, c"support", b)
+}
+
+// Letters to our thread.
+pub const E_RESUME: u64 = 1
+pub const E_PAUSE: u64 = 2
+pub const E_WINDOW: u64 = 3
+pub const E_WINDOW_GONE: u64 = 4
+pub const E_REDRAW: u64 = 5
+pub const E_QUEUE: u64 = 6
+pub const E_QUEUE_GONE: u64 = 7
+pub const E_CONFIG: u64 = 8
+/// a: top, bottom, left and right bars in pixels, 16 bits each. b: the keyboard.
+pub const E_INSETS: u64 = 9
+/// a: where the selection starts and ends. b: which `N_TYPE` it follows. c: its height.
+pub const E_TYPED: u64 = 10
+pub const E_EDIT_GONE: u64 = 11
+pub const E_QUIT: u64 = 12
+pub const E_FOCUS: u64 = 13
+/// a: which request. b: the status, 0 when nothing came. body: cookie, retry-after, trouble, answer.
+pub const R_HTTP: u64 = 20
+/// a: which picture. b: the bitmap. c: width and height.
+pub const R_PHOTO: u64 = 21
+/// a: which stream.
+pub const R_STREAM: u64 = 22
+pub const R_STREAM_END: u64 = 23
+
+// Letters to Android's main thread.
+pub const N_EDIT: u64 = 1
+pub const N_EDIT_MOVE: u64 = 2
+pub const N_TYPE: u64 = 3
+pub const N_EDIT_CLOSE: u64 = 4
+pub const N_OPEN: u64 = 5
+pub const N_COPY: u64 = 6
+pub const N_BUZZ: u64 = 7
+pub const N_HOME: u64 = 8
+pub const N_BARS: u64 = 9
+pub const N_SHARE: u64 = 10
+pub const N_ASK: u64 = 12
+
+// Letters to the workers.
+pub const J_HTTP: u64 = 1
+pub const J_PHOTO: u64 = 2
+pub const J_STREAM: u64 = 3
+pub const J_FILE: u64 = 5
+pub const J_UPLOAD: u64 = 6
+pub const J_GALLERY: u64 = 7

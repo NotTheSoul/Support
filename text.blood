@@ -1,0 +1,425 @@
+/// Text over several lines, and the bit of Markdown that Discord messages use. A text is laid out
+/// once and kept, so scrolling a long conversation only draws.
+namespace support
+
+pub const LINK: u8 = 1
+pub const NAMED: u8 = 2
+pub const CODE: u8 = 3
+pub const FENCE: u8 = 4
+
+/// A piece of a line in one style. `x` and `y` are from the block's top left, `y` at the baseline.
+pub struct Run { x: f32, y: f32, w: f32, size: f32, face: u32, kind: u8, link: u64, under: bool, strike: bool, text: str }
+@derive(Copy) pub struct Plate { x: f32, y: f32, w: f32, h: f32, kind: u8 }
+pub struct Block { key: u64, w: f32, h: f32, runs: Vec<Run>, plates: Vec<Plate>, links: Vec<str>, seen: u64 }
+
+/// A piece of text in one style before it's laid out.
+pub struct Bit { text: str, bold: bool, slant: bool, under: bool, strike: bool, kind: u8, url: str }
+
+/// Where a text is in `blocks`, laid out for this width. `id` stands for the text.
+@overflow(wrap) pub fn Ui.lay(mut u: Ui, id: u64, s: str, width: f32, size: f32, face: u32, rich: bool) -> u64 needs { Canvas } {
+    let k: f32 = size * u.look.font
+    let me: u64 = ((id ^ (width * 4.0).to_u64()) * 0x0000_0100_0000_01b3 ^ (k * 64.0).to_u64()) * 0x0000_0100_0000_01b3 ^ face.to_u64() ^ (if rich { 1 << 20 } else { 0 })
+    for i in 0..u.blocks.len() { if u.blocks[i].key == me { u.blocks[i].seen = u.frame; return i } }
+    let p: Press = Press { width: std.num.max(20.0, width), size: k, lead: k * 1.42, x: 0.0, y: 0.0, indent: 0.0, wide: 0.0, runs: [], links: [], plates: [] }
+    if rich { p.markdown(s, face) } else {
+        for l in s.lines() { p.bit(Bit { text: l.replace("\t", "    "), bold: false, slant: false, under: false, strike: false, kind: 0, url: "" }, face); p.next() }
+    }
+    let b: Block = p.done(me, u.frame)
+    // Lets go of what was last seen longest ago.
+    if u.blocks.len() > 700 {
+        let kept: Vec<Block> = []
+        let now: u64 = u.frame
+        for x in move std.mem.take(mut u.blocks) { if now - x.seen < 200 { kept.push(move x) } }
+        u.blocks = move kept
+    }
+    u.blocks.push(move b)
+    u.blocks.len() - 1
+}
+
+/// Draws a block. Links in it can be tapped.
+pub fn Ui.block(mut u: Ui, b: u64, x: f32, y: f32, align: u32, color: u32) needs { Canvas } {
+    let l: Look = u.look
+    for p in u.blocks[b].plates {
+        match p.kind {
+            FENCE => Canvas.rect(x + p.x, y + p.y, p.w, p.h, 10.0, faint(0x000000FF, if l.dark { 0.32 } else { 0.07 })),
+            CODE => Canvas.rect(x + p.x, y + p.y, p.w, p.h, 5.0, faint(0x000000FF, if l.dark { 0.30 } else { 0.08 })),
+            _ => Canvas.rect(x + p.x, y + p.y, p.w, p.h, p.w / 2.0, faint(color, 0.35)),
+        }
+    }
+    let row: f32 = -1.0
+    let shift: f32 = 0.0
+    let open: str = ""
+    for i in 0..u.blocks[b].runs.len() {
+        let r: view Run = u.blocks[b].runs[i]
+        let (rx, ry, rw, size, kind) = (r.x, r.y, r.w, r.size, r.kind)
+        if align == MID && ry != row {
+            row = ry
+            let end: f32 = 0.0
+            for q in u.blocks[b].runs { if q.y == ry { end = std.num.max(end, q.x + q.w) } }
+            shift = -end / 2.0
+        }
+        let ink: u32 = if kind == LINK || kind == NAMED { l.main } else { color }
+        let at: f32 = x + rx + shift
+        if u.sees(y + ry - size, size * 1.5) {
+            Canvas.text(r.text, at, y + ry, size, r.face, LEFT, ink)
+            if r.under || kind == LINK { Canvas.rect(at, y + ry + size * 0.14, rw, 1.0, 0.0, faint(ink, 0.7)) }
+            if r.strike { Canvas.rect(at, y + ry - size * 0.32, rw, 1.2, 0.0, ink) }
+            if kind == LINK {
+                let url: str = u.blocks[b].links[r.link].clone()
+                let same: bool = url.contains(r.text)
+                if u.tap(key_n(url, i), at - 2.0, y + ry - size - 4.0, rw + 4.0, size * 1.4 + 8.0) { open = if same { url.clone() } else { "?$url" } }
+            }
+        }
+    }
+    // A link that says something else than where it goes is asked about first.
+    if open.starts_with("?") { u.sheet("link", open[1..].clone()) } else if !open.is_empty() { u.acts.push(.Open(move open)) }
+}
+
+struct Press { width: f32, size: f32, lead: f32, x: f32, y: f32, indent: f32, wide: f32, runs: Vec<Run>, links: Vec<str>, plates: Vec<Plate> }
+
+priv fn Press.next(mut p: Press) { p.y += p.lead; p.x = p.indent }
+
+priv fn Press.done(move p: Press, key: u64, seen: u64) -> Block { let Press { y, wide, runs, links, plates, .. } = move p; Block { key, w: wide, h: y, runs: move runs, plates: move plates, links: move links, seen } }
+
+/// As wide as this part of a text is. A part can't be handed to `Canvas` itself.
+priv fn wide(s: str, size: f32, face: u32) -> f32 needs { Canvas } { Canvas.measure(s, size, face) }
+
+/// Puts a piece down word by word, starting new lines as needed.
+priv fn Press.bit(mut p: Press, b: Bit, base: u32) needs { Canvas } {
+    let face: u32 = if b.kind == CODE { MONO_ } else { (if b.bold { BOLD } else { base }) + (if b.slant { SLANT } else { 0 }) }
+    let size: f32 = if b.kind == CODE { p.size * 0.88 } else { p.size }
+    let link: u64 = p.links.len()
+    if b.kind == LINK { p.links.push(b.url.clone()) }
+    let gap: f32 = Canvas.measure(" ", size, face)
+    let s: view str = b.text
+    let i: u64 = 0
+    // What is waiting to be put down on this line.
+    let from: u64 = 0
+    let start: f32 = p.x
+    while i <= s.len() {
+        // The next word, with the spaces before it.
+        let a: u64 = i
+        while i < s.len() && s.byte(i) == 32 { i += 1 }
+        let w0: u64 = i
+        while i < s.len() && s.byte(i) != 32 && s.byte(i) != 10 { i += 1 }
+        let ww: f32 = wide(s[w0..i], size, face)
+        let gaps: f32 = gap * (w0 - a).to_f32()
+        if p.x + gaps + ww > p.width + 0.5 && w0 < i {
+            if p.x > p.indent + 0.5 {
+                p.put(s[from..a].clone(), start, size, face, b, link)
+                p.next()
+                from = w0
+                start = p.x
+            }
+            // A word too long for a line of its own is cut wherever it has to be.
+            while wide(s[from..i], size, face) > p.width - p.x + 0.5 {
+                let lo: u64 = from + std.text.decode_char(s, from).len
+                let hi: u64 = i
+                while hi - lo > 1 {
+                    let mid: u64 = s.floor_char_boundary((lo + hi) / 2)
+                    if mid <= lo { break }
+                    if wide(s[from..mid], size, face) <= p.width - p.x { lo = mid } else { hi = mid }
+                }
+                if lo >= i { break }
+                p.put(s[from..lo].clone(), start, size, face, b, link)
+                p.next()
+                from = lo
+                start = p.x
+            }
+            p.x = start + wide(s[from..i], size, face)
+        } else { p.x += gaps + ww }
+        if i >= s.len() { break }
+        if s.byte(i) == 10 {
+            p.put(s[from..i].clone(), start, size, face, b, link)
+            p.next()
+            i += 1
+            from = i
+            start = p.x
+        }
+    }
+    p.put(s[from..].clone(), start, size, face, b, link)
+}
+
+priv fn Press.put(mut p: Press, s: str, x: f32, size: f32, face: u32, b: Bit, link: u64) needs { Canvas } {
+    if s.is_empty() { return }
+    let w: f32 = Canvas.measure(s, size, face)
+    if b.kind == CODE { p.plates.push(Plate { x: x - 2.5, y: p.y + p.lead * 0.08, w: w + 5.0, h: p.lead * 0.88, kind: CODE }) }
+    // Measured whole, it's a little narrower than its words one by one.
+    p.x = x + w
+    p.wide = std.num.max(p.wide, x + w)
+    p.runs.push(Run { x, y: p.y + p.lead / 2.0 + p.size * 0.355, w, size, face, kind: b.kind, link, under: b.under, strike: b.strike, text: s.clone() })
+}
+
+// ── Markdown ────────────────────────────────────────────────────────────────────────────────
+
+priv fn Press.markdown(mut p: Press, s: str, face: u32) needs { Canvas } {
+    let lines: Vec<str> = s.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    let i: u64 = 0
+    let blank: bool = false
+    while i < lines.len() {
+        let l: view str = lines[i]
+        let t: str = l.trim()
+        i += 1
+        if t.starts_with("```") {
+            let body: str = ""
+            let one: bool = t.len() > 6 && t.ends_with("```")
+            if one { body = t[3..t.len() - 3].clone() }
+            else {
+                // What follows the fence is a language's name, unless it has spaces in it.
+                if t[3..].contains(" ") { body.push(t[3..]) }
+                while i < lines.len() {
+                    let more: view str = lines[i]
+                    i += 1
+                    if more.trim().ends_with("```") { let m: str = more.trim(); let cut: str = m[0..m.len() - 3].clone(); if !cut.is_empty() { if !body.is_empty() { body.push("\n") }; body.push(cut) }; break }
+                    if !body.is_empty() { body.push("\n") }
+                    body.push(more)
+                }
+            }
+            p.fence(body)
+            blank = false
+            continue
+        }
+        if t.is_empty() { if !p.runs.is_empty() && !blank { p.y += p.lead * 0.5 }; blank = true; continue }
+        blank = false
+        let marks: u64 = 0
+        while marks < t.len() && t.byte(marks) == 35 { marks += 1 }
+        if marks >= 1 && marks <= 3 && marks < t.len() && t.byte(marks) == 32 {
+            let was: (f32, f32) = (p.size, p.lead)
+            p.size *= if marks == 1 { 1.3 } else if marks == 2 { 1.17 } else { 1.06 }
+            p.lead = p.size * 1.36
+            for b in inline(t[marks + 1..], true) { p.bit(b, face) }
+            p.next()
+            p.size = was.0
+            p.lead = was.1
+            continue
+        }
+        if t.starts_with("-# ") {
+            let was: (f32, f32) = (p.size, p.lead)
+            p.size *= 0.84
+            p.lead = p.size * 1.4
+            for b in inline(t[3..], false) { p.bit(b, face) }
+            p.next()
+            p.size = was.0
+            p.lead = was.1
+            continue
+        }
+        if t.starts_with(">") && (t.len() == 1 || t.byte(1) == 32) {
+            let y: f32 = p.y
+            p.indent = 12.0
+            p.x = 12.0
+            if t.len() > 2 { for b in inline(t[2..], false) { p.bit(b, face) } }
+            p.indent = 0.0
+            p.next()
+            // Quotes under each other share one line at their left.
+            let n: u64 = p.plates.len()
+            if n > 0 && p.plates[n - 1].kind == 0 && std.f32.abs(p.plates[n - 1].y + p.plates[n - 1].h - y) < 1.0 { p.plates[n - 1].h = p.y - p.plates[n - 1].y }
+            else { p.plates.push(Plate { x: 0.0, y, w: 3.0, h: p.y - y, kind: 0 }) }
+            continue
+        }
+        let point: u64 = if (t.starts_with("- ") || t.starts_with("* ")) && t.len() > 2 { 2 } else if t.starts_with("• ") { 4 } else { 0 }
+        if point > 0 {
+            let deep: f32 = if l.starts_with("  ") { 14.0 } else { 0.0 }
+            p.x = deep + 3.0
+            p.bit(Bit { text: "•", bold: true, slant: false, under: false, strike: false, kind: 0, url: "" }, face)
+            p.indent = deep + 16.0
+            p.x = p.indent
+            for b in inline(t[point..], false) { p.bit(b, face) }
+            p.indent = 0.0
+            p.next()
+            continue
+        }
+        for b in inline(l, false) { p.bit(b, face) }
+        p.next()
+    }
+}
+
+priv fn Press.fence(mut p: Press, s: str) needs { Canvas } {
+    let y: f32 = p.y + 3.0
+    p.y += 10.0
+    let was: (f32, f32, f32) = (p.size, p.lead, p.width)
+    p.size *= 0.82
+    p.lead = p.size * 1.46
+    p.width -= 10.0
+    p.indent = 10.0
+    p.x = 10.0
+    for l in s.split("\n") {
+        p.bit(Bit { text: l.replace("\t", "  "), bold: false, slant: false, under: false, strike: false, kind: 0, url: "" }, MONO_)
+        p.next()
+    }
+    p.size = was.0
+    p.lead = was.1
+    p.width = was.2
+    p.indent = 0.0
+    p.x = 0.0
+    p.y += 7.0
+    p.wide = std.num.max(p.wide, std.num.min(p.width, 220.0))
+    // Under the code, so before everything that was put down with it.
+    p.plates.push(Plate { x: 0.0, y, w: p.width, h: p.y - y - 1.0, kind: FENCE })
+    p.wide = p.width
+    p.y += 3.0
+}
+
+@derive(Copy) struct Style { bold: bool, slant: bool, under: bool, strike: bool }
+
+/// A line's text split where its style changes.
+pub fn inline(s: str, bold: bool) -> Vec<Bit> {
+    let out: Vec<Bit> = []
+    inline_into(s, Style { bold, slant: false, under: false, strike: false }, 0, mut out)
+    out
+}
+
+priv fn blankish(c: u8) -> bool { c == 32 || c == 10 || c == 9 }
+priv fn wordish(c: u8) -> bool { c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c >= 128 || c == 95 }
+
+/// Where a mark is closed again, or 0.
+priv fn closing(s: str, mark: str, from: u64, word: bool) -> u64 {
+    let i: u64 = from
+    while i + mark.len() <= s.len() {
+        let c: u8 = s.byte(i)
+        if c == 92 { i += 2; continue }
+        if s.is_char_boundary(i) && std.text.matches_at(s, i, mark) && i > from && !blankish(s.byte(i - 1)) {
+            let after: u64 = i + mark.len()
+            let twice: bool = mark.len() == 1 && after < s.len() && s.byte(after) == mark.byte(0)
+            if twice { i += 2; continue }
+            if !word || after >= s.len() || !wordish(s.byte(after)) { return i }
+        }
+        i += 1
+    }
+    0
+}
+
+priv fn inline_into(s: str, st: Style, deep: u64, mut out: Vec<Bit>) {
+    let from: u64 = 0
+    let held: str = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let c: u8 = s.byte(i)
+        if c == 92 && i + 1 < s.len() && "\\*_~`[]()>#|".contains(s[i + 1..s.floor_char_boundary(i + 2)]) && s.byte(i + 1) < 128 {
+            held.push(s[from..i])
+            held.push(s[i + 1..i + 2])
+            i += 2
+            from = i
+            continue
+        }
+        if c == 96 {
+            let end: u64 = try { s.find_from("`", i + 1)? } catch { _ => 0 }
+            if end > i + 1 {
+                held.push(s[from..i]); tokens(held, st, mut out); held = ""
+                out.push(Bit { text: s[i + 1..end].clone(), bold: false, slant: false, under: false, strike: false, kind: CODE, url: "" })
+                i = end + 1
+                from = i
+                continue
+            }
+        }
+        if c == 91 && deep < 6 {
+            let a: u64 = try { s.find_from("](", i + 1)? } catch { _ => 0 }
+            if a > i + 1 && !s[i + 1..a].contains("[") {
+                let b: u64 = try { s.find_from(")", a + 2)? } catch { _ => 0 }
+                if b > a + 2 {
+                    let url: str = s[a + 2..b].trim()
+                    if web(url) && !url.contains(" ") {
+                        held.push(s[from..i]); tokens(held, st, mut out); held = ""
+                        out.push(Bit { text: s[i + 1..a].clone(), bold: st.bold, slant: st.slant, under: false, strike: st.strike, kind: LINK, url: move url })
+                        i = b + 1
+                        from = i
+                        continue
+                    }
+                }
+            }
+        }
+        // A link's own underscores and stars aren't marks.
+        if c == 104 && (std.text.matches_at(s, i, "https://") || std.text.matches_at(s, i, "http://")) {
+            while i < s.len() && !blankish(s.byte(i)) && s.byte(i) != 60 && s.byte(i) != 62 { i += 1 }
+            continue
+        }
+        if deep < 6 && (c == 42 || c == 95 || c == 126 || c == 124) {
+            let pair: bool = i + 1 < s.len() && s.byte(i + 1) == c
+            let n: u64 = if pair { 2 } else { 1 }
+            let left: bool = i + n < s.len() && !blankish(s.byte(i + n))
+            let fit: bool = if pair { true } else if c == 42 { true } else if c == 95 { i == 0 || !wordish(s.byte(i - 1)) } else { false }
+            if left && fit {
+                let end: u64 = closing(s, s[i..i + n], i + n, c == 95 && !pair)
+                if end > i + n {
+                    held.push(s[from..i]); tokens(held, st, mut out); held = ""
+                    let q: Style = st
+                    if pair { if c == 42 { q.bold = true } else if c == 95 { q.under = true } else if c == 126 { q.strike = true } } else { q.slant = true }
+                    inline_into(s[i + n..end], q, deep + 1, mut out)
+                    i = end + n
+                    from = i
+                    continue
+                }
+            }
+            i += n
+            continue
+        }
+        i += 1
+    }
+    held.push(s[from..])
+    tokens(held, st, mut out)
+}
+
+pub fn web(url: str) -> bool { url.starts_with("https://") && url.len() > 8 || url.starts_with("http://") && url.len() > 7 }
+
+/// Links, mentions, emoji and times in a stretch of plain text.
+priv fn tokens(s: str, st: Style, mut out: Vec<Bit>) {
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let c: u8 = s.byte(i)
+        if c == 60 {
+            let end: u64 = try { s.find_from(">", i + 1)? } catch { _ => 0 }
+            if end > i + 2 && end - i < 400 {
+                let t: view str = s[i + 1..end]
+                let (say, kind) = named(t.to_owned())
+                if kind != 0 {
+                    say_bit(s[from..i].clone(), st, 0, "", mut out)
+                    say_bit(say, st, kind, if kind == LINK { t.to_owned() } else { "" }, mut out)
+                    i = end + 1
+                    from = i
+                    continue
+                }
+            }
+        }
+        if c == 104 && (std.text.matches_at(s, i, "https://") || std.text.matches_at(s, i, "http://")) {
+            let end: u64 = i
+            while end < s.len() && !blankish(s.byte(end)) && s.byte(end) != 60 && s.byte(end) != 62 { end += 1 }
+            // Punctuation after a link isn't part of it.
+            while end > i {
+                let e: u8 = s.byte(end - 1)
+                if e == 46 || e == 44 || e == 59 || e == 58 || e == 33 || e == 63 || e == 39 || e == 34 || e == 42 || e == 41 && !s[i..end].contains("(") { end -= 1 } else { break }
+            }
+            if web(s[i..end]) {
+                say_bit(s[from..i].clone(), st, 0, "", mut out)
+                say_bit(s[i..end].clone(), st, LINK, s[i..end].clone(), mut out)
+                i = end
+                from = end
+                continue
+            }
+        }
+        i += 1
+    }
+    say_bit(s[from..].clone(), st, 0, "", mut out)
+}
+
+priv fn say_bit(s: str, st: Style, kind: u8, url: str, mut out: Vec<Bit>) {
+    if !s.is_empty() { out.push(Bit { text: s.clone(), bold: st.bold, slant: st.slant, under: st.under, strike: st.strike, kind, url: url.clone() }) }
+}
+
+priv fn digits_only(s: str) -> bool { for i in 0..s.len() { if s.byte(i) < 48 || s.byte(i) > 57 { return false } }; !s.is_empty() }
+
+/// What stands between `<` and `>` in Discord's own text, and which kind it is. 0: nothing special.
+priv fn named(t: str) -> (str, u8) {
+    if web(t) && !t.contains(" ") { return (t.clone(), LINK) }
+    if t.starts_with("@&") && digits_only(t[2..]) { return ("@role", NAMED) }
+    if t.starts_with("@") { let n: str = if t.starts_with("@!") { t[2..].clone() } else { t[1..].clone() }; if digits_only(n) { return ("@user-${n[std.num.max(n.len(), 4) - 4..]}", NAMED) } }
+    if t.starts_with("#") && digits_only(t[1..]) { return ("#channel", NAMED) }
+    if t.starts_with(":") || t.starts_with("a:") {
+        let v: Vec<str> = t.split(":")
+        if v.len() == 3 && digits_only(v[2]) { return (":${v[1]}:", NAMED) }
+    }
+    if t.starts_with("t:") {
+        let v: Vec<str> = t.split(":")
+        if v.len() >= 2 && digits_only(v[1]) { let d: Date = date_of(number(v[1]).to_i64()); return ("${month_name(d)} ${d.day}, ${d.year}, ${hours(d)} UTC", NAMED) }
+    }
+    ("", 0)
+}

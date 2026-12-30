@@ -1,0 +1,257 @@
+/// What happened in a ticket, in the dashboard's words.
+namespace support
+
+pub struct Told { icon: u32, text: str, tone: u8 }
+priv fn told(icon: u32, text: str) -> Option<Told> { .Some(Told { icon, text: text.clone(), tone: PLAIN }) }
+priv fn warned(icon: u32, text: str) -> Option<Told> { .Some(Told { icon, text: text.clone(), tone: NOTE }) }
+
+/// The names of staff and projects, as far as they've been loaded.
+pub fn Data.project(d: Data, id: str) -> str { for p in d.doc("/projects").items() { if p.s("id") == id { return p.s("name").to_owned() } }; "" }
+pub fn Data.projects(d: Data, v: J, k: str) -> str {
+    let out: str = ""
+    for x in v.l(k) { let n: str = d.project(x.text); if n.is_empty() { continue }; if !out.is_empty() { out.push(", ") }; out.push(n) }
+    out
+}
+pub fn Data.person(d: Data, id: i64, or: str) -> str {
+    if id == 0 { return or.clone() }
+    if id == d.user { return "you" }
+    for p in d.doc("/staff").items() { if p.n("id") == id { return p.s("name").to_owned() } }
+    or.clone()
+}
+
+pub fn frost(t: J) -> str { let s: view str = t.s("persona"); if s.is_empty() { "Frost" } else { s.to_owned() } }
+pub fn player(t: J) -> str {
+    let s: view str = t.s("contact.display_name")
+    if !s.is_empty() { return s.to_owned() }
+    let n: view str = t.s("contact_name")
+    if n.is_empty() { "Player" } else { n.to_owned() }
+}
+
+priv fn asked_word(k: str) -> str {
+    match k {
+        "latest_log" => "latest.log", "crash_report" => "a crash report", "launcher_log" => "the launcher log", "hs_err" => "the hs_err file",
+        "spark_profile" => "a spark profile", "screenshot" => "a screenshot", "mod_list" => "the mod list", _ => small(request_label(k)),
+    }
+}
+pub fn delivery_error(s: str) -> str { match s { "dms_closed" => "DMs closed", "no_shared_server" => "no shared server", "blocked" => "the player blocked the bot", "unknown_user" => "the account is gone", _ => plain(s) } }
+priv fn numbered(v: J, k: str) -> str { if v.has(k) { "#${v.n(k)}" } else { "another ticket" } }
+priv fn joined(names: view Vec<J>) -> str {
+    let out: str = ""
+    for i in 0..names.len() { if i > 0 { out.push(if i + 1 == names.len() { " and " } else { ", " }) }; out.push(names[i].text) }
+    out
+}
+
+/// One event as a line of text, or nothing when staff needn't see it.
+pub fn tell_event(d: Data, t: J, e: J, now: f64) -> Option<Told> needs { Canvas } {
+    let v: J = match e.at("data") { .Some(x) => x.to_owned(), .None => json_obj() }
+    let actor: str = e.s("actor_name").to_owned()
+    let me: bool = d.is_me(e.n("actor_user_id"), actor)
+    let known: bool = !actor.is_empty()
+    let who: str = if me { "You" } else if known { actor.clone() } else { "Someone" }
+    let agent: str = frost(t)
+    let name: str = player(t)
+    let auto: str = if v.s("by") == "agent" || v.has("run_id") || v.b("by_agent") || v.b("agent") { agent.clone() } else { "Intake" }
+    let by: str = if known { who.clone() } else { auto.clone() }
+    let act: str = v.o("action")
+    let to: str = v.o("to")
+    let why: str = v.o("reason")
+    let rule: str = if v.s("name").is_empty() { "A rule" } else { "The rule ${v.s("name")}" }
+    let kind: str = e.s("kind").to_owned()
+    match kind {
+        "status" => {
+            let as_: str = v.o("resolution")
+            match why {
+                "created" => {
+                    if v.has("split_from") { return told(I_CIRCLE_DOT, "Opened by a split") }
+                    let from: str = if v.s("source").is_empty() { t.s("source").to_owned() } else { v.o("source") }
+                    let s: str = "Opened ${match from { "discord" => "on Discord", "ingame" => "in game", "launcher" => "in the launcher", _ => "in the panel" }}"
+                    let set: str = d.projects(v, "project_ids")
+                    if v.has("projects_from") && !set.is_empty() { s.push(" · $set set from the ${match v.o("projects_from") { "crash_report" => "crash report", "latest_log" => "log", _ => plain(v.o("projects_from")) }}") }
+                    return told(channel_icon(from), s)
+                },
+                "split" => return .None,
+                "contact_reply" => {
+                    let from: view str = v.s("from")
+                    if from == "resolved" || from == "closed" { return told(I_ROTATE_CCW, "Reopened by the player's reply") }
+                    if from == "pending" { return .None }
+                    return told(I_MESSAGE_SQUARE, "The player wrote · Moved to ${status_label(to)}")
+                },
+                "same_problem" => return told(I_ROTATE_CCW, "Reopened by the player: same problem"),
+                "reply" => { if to == "pending" { return .None }; return told(I_CIRCLE_DOT, "Moved to ${status_label(to)} after a reply") },
+                "greeting_only" => return told(I_CLOCK, "Only a greeting so far, so the ticket waits on the player"),
+                "issue_draft" => return told(I_CIRCLE_DOT, "On hold while the issue draft waits"),
+                "player_solved" | "solve_check_no_turn" | "solve_check_takeover" => return told(I_CIRCLE_CHECK, "The player pressed Solved${if as_.is_empty() { "" } else { " · Resolved as ${resolution_label(as_)}" }}"),
+                "auto_close" => return told(I_CIRCLE_X, "Closed automatically"),
+                _ => {},
+            }
+            if to == "resolved" && !as_.is_empty() {
+                if known || v.b("by_agent") || v.b("agent") {
+                    let issue: str = if v.has("linked_issue") { " linked ${v.s("linked_issue.repo")} #${v.n("linked_issue.number")} and" } else { "" }
+                    return told(I_CIRCLE_CHECK, "$by$issue resolved this ticket: ${resolution_label(as_)}")
+                }
+                return told(I_CIRCLE_CHECK, "Resolved as ${resolution_label(as_)}")
+            }
+            if to == "closed" { return told(I_CIRCLE_X, if known { "$who closed this ticket" } else { "The ticket closed" }) }
+            told(I_CIRCLE_DOT, if known { "$who set the status to ${status_label(to)}" } else { "Moved to ${status_label(to)}" })
+        },
+        "claim" => told(I_HAND, if v.b("auto") { "$who claimed this ticket by replying" } else { "$who claimed this ticket" }),
+        "release" => told(I_HAND, "$who released this ticket. It's up for grabs."),
+        "auto_release" => told(I_HAND, "Released after 36 h with no reply from the owner. It's up for grabs."),
+        "away_release" => told(I_HAND, "Released because the owner is away"),
+        "handover_request" => told(I_ARROW_DOWN_UP, "$who asked ${d.person(v.n("owner_id"), "the owner")} to hand this over"),
+        "handover_kept" => told(I_ARROW_DOWN_UP, "$who kept this ticket"),
+        "takeover" => told(I_USER_PLUS, "$who took over from ${if !v.s("from_name").is_empty() { v.o("from_name") } else { agent.clone() }}"),
+        "assign" => {
+            if to == "agent" { return told(I_BOT, "$by assigned this to $agent") }
+            let n: str = if v.s("to_name").is_empty() { v.o("assignee_name") } else { v.o("to_name") }
+            if n.is_empty() && !v.has("to") { return told(I_USER_MINUS, "$who removed the assignee") }
+            told(I_USER, if n.is_empty() { "$who assigned this ticket" } else { "$who assigned this to $n" })
+        },
+        "handoff" => {
+            if why == "guardrail" { for o in t.l("events") { if o.s("kind") == "held_reply" { return .None } } }
+            warned(I_USER, "Handed off${if why.is_empty() { "" } else { ": ${small(handoff_label(why))}" }}")
+        },
+        "hand_back" => told(I_BOT, "$who handed this back to $agent"),
+        "pause" => {
+            let mins: i64 = std.f64.round((iso(v.o("until")) - iso(e.s("created_at"))) / 60.0).to_i64()
+            told(I_PAUSE, "$who paused $agent${if mins > 0 { " for ${count(mins, "minute", "minutes")}" } else { "" }}")
+        },
+        "resume" => told(I_PLAY, if known { "$who let $agent carry on" } else { "$agent carried on after the pause" }),
+        "category" => {
+            if v.s("by") == "contact" { return told(I_TAG, "The player picked ${category_label(to)}") }
+            told(I_TAG, if known { "$who set the category to ${category_label(to)}" } else if why == "rule" { "A rule set the category to ${category_label(to)}" } else { "Category set to ${category_label(to)}" })
+        },
+        "project" => { let n: str = d.projects(v, "to"); if n.is_empty() { n = "none" }; told(I_FOLDER, if known { "$who set the projects to $n" } else if why == "rule" { "A rule set the projects to $n" } else { "Projects set to $n" }) },
+        "resolution" => told(I_TAG, "$who set the resolution to ${resolution_label(to)}"),
+        "tag" => {
+            let more: str = ""
+            let less: str = ""
+            for x in v.l("to") { if !v.holds("from", x.text) { if !more.is_empty() { more.push(", ") }; more.push(x.text) } }
+            for x in v.l("from") { if !v.holds("to", x.text) { if !less.is_empty() { less.push(", ") }; less.push(x.text) } }
+            let s: str = if !more.is_empty() && !less.is_empty() { "added $more and removed $less" } else if !more.is_empty() { "added $more" } else if !less.is_empty() { "removed $less" } else { "changed the tags" }
+            told(I_TAG, "${if !known && why == "rule" { "A rule" } else { by.clone() }} $s")
+        },
+        "priority" => told(I_CHEVRONS_UP, "$by set the priority to ${if v.n("to") > 0 { "High" } else { "Normal" }}${if why.is_empty() { "" } else { ": ${small(handoff_label(why))}" }}"),
+        "link" => {
+            if act == "slot" { return .None }
+            told(I_LINK, if act == "merged" { "The player linked their Discord. Their Discord-only messages were merged in." } else if act == "detached" { "Discord was unlinked from this player" } else { "The player's account link changed" })
+        },
+        "merge" => {
+            let n: str = numbered(v, "number")
+            told(if act.starts_with("split") { I_SPLIT } else { I_GIT_MERGE }, match act {
+                "split_from" => "Split from $n", "split_to" => "$who split ${count(v.l("message_ids").len().to_i64(), "message", "messages")} into $n",
+                "merged_into" => "$who merged this into $n", "merged_from" => "$who merged $n into this ticket", _ => "$who merged tickets",
+            })
+        },
+        "block" => {
+            if act == "unblock" { return told(I_BAN, "$who unblocked this player") }
+            let end: str = if v.b("indefinite") { " for good" } else if v.has("until") { " until ${day_text(iso(v.o("until")))}" } else { "" }
+            warned(I_BAN, "$who blocked this player$end${if why.is_empty() { "" } else { ": $why" }}")
+        },
+        "subject" => told(I_PENCIL, if to.is_empty() { "${if known { who } else { agent }} renamed the ticket" } else { "${if known { who } else { agent }} renamed the ticket to “$to”" }),
+        "incident" => {
+            let n: str = v.o("title")
+            told(I_TRIANGLE_ALERT, match act {
+                "detached" | "detach" | "removed" => if v.s("by") == "fix" { "Left the incident $n when its fix came out" } else if v.s("by") == "player" { "The player took this out of the incident $n" } else { "$who took this out of the incident $n" },
+                "fixed" => "The incident $n was marked fixed", "banner" => "Asked the player if this is the known issue $n", "chosen" => "The player said this is the known issue $n",
+                "not_this_incident" => "The player said this isn't the known issue $n",
+                "fix_sent" => if v.s("delivered") == "false" { "The incident's fix is out, but the player wasn't told" } else { "Told the player the incident's fix is out" },
+                "join" => if known { "$who added this to the incident $n" } else { "Joined the incident $n" }, _ => "Incident update",
+            })
+        },
+        "escalate" => {
+            let asked: str = if v.n("notified_user_id") != 0 { " · asked ${d.person(v.n("notified_user_id"), "a maintainer")}" } else { "" }
+            match act {
+                "cleared" | "removed" => return told(I_CHEVRONS_UP, "$who took this off Needs dev"),
+                "next" => return told(I_CLOCK, "No answer from ${d.person(v.n("from_user_id"), "a maintainer")} in ${if v.n("after_hours") > 0 { v.n("after_hours") } else { 24 }} h$asked too"),
+                "pass" => { let p: str = d.project(v.o("to.project_id")); return told(I_CHEVRONS_UP, if p.is_empty() { "$who passed the escalation on$asked" } else { "$who passed it to $p$asked" }) },
+                _ => {},
+            }
+            if v.s("escalated") == "false" { return told(I_CHEVRONS_UP, "$who took this off Needs dev") }
+            let p: str = d.project(v.o("project_id"))
+            let note: str = if v.s("note").is_empty() { "" } else { ": ${v.s("note")}" }
+            warned(I_CHEVRONS_UP, if p.is_empty() { "$by sent this to a developer$note" } else { "$by escalated to $p$asked$note" })
+        },
+        "snooze" => {
+            let ver: str = if v.s("version").is_empty() { v.o("release.version") } else { v.o("version") }
+            let end: str = if v.s("until").is_empty() { v.o("snoozed_until") } else { v.o("until") }
+            if ver.is_empty() && end.is_empty() { return told(I_ALARM_CLOCK, if known { "$who ended the snooze" } else { "The snooze ended" }) }
+            told(I_ALARM_CLOCK, if ver.is_empty() { "$who snoozed this until ${clock(iso(end), now)}" } else { "$who snoozed this until ${d.project(v.o("release.project_id"))} $ver is out" })
+        },
+        "rule" => {
+            let as_: str = if v.b("resolved") && !v.s("resolved_as").is_empty() { " and resolved the ticket as ${resolution_label(v.o("resolved_as"))}" } else { "" }
+            told(I_SPARKLES, match v.o("outcome") { "suggested" => "$rule suggested a reply. It wasn't sent.", "sent" => "$rule sent an automatic reply$as_", "accepted" => "$who sent a reply that ${small(rule)} suggested$as_", _ => if as_.is_empty() { "$rule changed this ticket" } else { "$rule${as_[4..]}" } })
+        },
+        "language" => told(I_GLOBE, if v.s("by") == "discord_locale" { "Language set to ${language_label(to)} from the player's Discord language" } else { "$by set the language to ${language_label(to)}" }),
+        "choice" => {
+            let n: str = numbered(v, "result_number")
+            if v.has("refusal") { return warned(I_MESSAGES_SQUARE, "No new ticket: the ${plain(v.o("refusal"))} limit refused it. The messages were dropped.") }
+            told(I_MESSAGES_SQUARE, match v.o("outcome") { "same" => "The player picked Same problem", "new" => "The player picked Something new. Moved to $n.", "timeout_new" => "No pick in 24 hours. Moved to $n.", "closed_new" => "The ticket closed before a pick. Moved to $n.", "reopened_elsewhere" => "The ticket reopened before a pick. The waiting messages were added here.", _ => "The player's choice was settled" })
+        },
+        "agent_cutoff" => {
+            if act == "lifted" || v.b("lifted") || !v.has("until") { return told(I_SHIELD_CHECK, "The cutoff was lifted. $agent can answer this player again.") }
+            warned(I_BOT, "Third flag in 7 days · $agent is off for $name until ${day_text(iso(v.o("until")))}")
+        },
+        "request" => {
+            let code: str = v.o("kind")
+            let from: str = if why == "macro" { " with a macro" } else if why == "rule" { " by a rule" } else { "" }
+            let asker: str = if known { who.clone() } else if why == "agent" || v.b("agent") { agent.clone() } else { "Support" }
+            match act {
+                "declined" => told(I_LIST_CHECKS, "The player declined the request for ${asked_word(code)}"),
+                "fulfilled" => told(I_LIST_CHECKS, "${request_label(code)} came in"),
+                "cancelled" => told(I_LIST_CHECKS, "$asker cancelled the request for ${asked_word(code)}"),
+                _ => told(I_LIST_CHECKS, "$asker asked for ${asked_word(code)}$from"),
+            }
+        },
+        "link_approval" => {
+            let at: str = if v.s("host").is_empty() { "a link" } else { "the link to ${v.s("host")}" }
+            match if act == "decided" { v.o("decision") } else { act.clone() } {
+                "approved" | "approve" => told(I_GLOBE, "$who approved $at"), "denied" | "deny" => told(I_GLOBE, "$who denied $at"),
+                "always_allow" => told(I_GLOBE, "$who approved $at and always allows the site now"), "expired" => told(I_GLOBE, "Nobody answered in time, so $at wasn't approved"),
+                "rewrite" => told(I_GLOBE, "$agent is rewriting the reply without $at"), "cancelled" | "dropped" => told(I_GLOBE, "The approval for $at was dropped"),
+                _ => warned(I_GLOBE, "$agent's reply has $at that needs approval"),
+            }
+        },
+        "solve_check" => match act {
+            "asked" => told(I_CLOCK, "Pending on $name · solved as Self resolved in 36 h with no answer"), "ended" | "cleared" => told(I_INFO, "The Solved check ended"),
+            _ => told(I_CIRCLE_CHECK, "$name pressed Solved: “${if v.s("choice") == "self_resolved" { "I fixed it myself" } else { "It's fixed" }}”"),
+        },
+        "issue" => {
+            let n: str = if v.has("number") { "${v.s("repo")} #${v.n("number")}" } else if v.has("repo") { v.o("repo") } else { "an issue" }
+            match act {
+                "draft" => told(I_CIRCLE_DOT_DASHED, "$who saved an issue draft for $n"), "discarded" => told(I_CIRCLE_X, "$who discarded the issue draft for $n"),
+                "unlinked" => told(I_UNLINK, "$who unlinked $n"), "linked" => told(I_CIRCLE_DOT, "$by linked $n"),
+                "closed" => told(I_CIRCLE_CHECK, match v.o("state") { "closed_completed" => "$n closed as completed · waiting for a maintainer to confirm the version", "closed_not_planned" => "$n closed as not planned", "closed_duplicate" => "$n closed as a duplicate", _ => "$n closed" }),
+                "fixed_version" => told(I_ROCKET, "$who confirmed: fixed in ${if v.s("version").is_empty() { "a new version" } else { "${v.s("mod_name")} ${v.s("version")}".trim() }}"),
+                _ => told(I_CIRCLE_DOT, "$by filed $n"),
+            }
+        },
+        "delivery_failed" => warned(I_TRIANGLE_ALERT, "${if v.s("line").is_empty() { "Couldn't deliver on Discord" } else { v.o("line") }}${if v.s("error").is_empty() { "" } else { ": ${delivery_error(v.o("error"))}" }}. It resends when they write again."),
+        "queue" => if act == "dropped" || act == "full" { warned(I_CLOCK, "$name's queue was full, so later messages were dropped") } else { told(I_CLOCK, "$name went over ${if v.n("count") > 0 { v.n("count") } else { 10 }} messages ${if v.s("limit") == "hour" { "an hour" } else { "a minute" }}, so some were queued") },
+        "open_in_discord" => told(I_DISCORD, "${if v.s("file_name").is_empty() { "A file" } else { v.o("file_name") }} was over the 8 MB in-game cap · $name was asked to send it on Discord"),
+        "discord_update_failed" => warned(I_TRIANGLE_ALERT, "Couldn't update on Discord"),
+        "link_button" => told(I_LINK, "$who sent the Link Minecraft account button"),
+        "release_watch" => {
+            let n: str = "${d.project(v.o("project_id"))} ${v.s("version")}".trim()
+            match act { "fired" => told(I_ROCKET, if v.s("delivered") == "false" { "$n is out. No fix message was sent." } else { "Release watch sent the $n fix message" }), "removed" | "deleted" => told(I_BELL, "$who removed the watch for $n"), _ => told(I_BELL, "${if known { who } else { agent }} will tell the player when $n is out") }
+        },
+        "watch" => told(I_EYE, if act == "unwatch" || v.s("watching") == "false" { "$who stopped watching" } else { "$who is watching this ticket" }),
+        "test_build" => {
+            let n: str = if v.s("label").is_empty() { v.o("file_name") } else { v.o("label") }
+            if act == "outcome" { return .None }
+            if act == "bad" || v.b("bad") { return told(I_WRENCH, "$who marked the test build $n bad") }
+            if act == "updated" { return if v.has("target_version") { told(I_WRENCH, "$who set the fix version for the test build $n to ${v.s("target_version")}") } else { .None } }
+            told(I_WRENCH, "$who sent the test build $n")
+        },
+        "flag" => warned(I_FLAG, "$who flagged a reply from $agent as ${match v.o("kind") { "wrong" => "wrong", "tone" => "the wrong tone", "unsafe" => "unsafe", _ => "a problem" }}${if v.b("retract") { " and retracted it" } else { "" }}"),
+        "held_reply" => warned(I_SHIELD, "A reply check held $agent's reply${if why.is_empty() { "" } else { ": $why" }}"),
+        "screen" => { if act == "cleared" || act == "clear" { return told(I_SHIELD_CHECK, "$who cleared a screening flag") }; warned(I_SHIELD, "Screening flagged something the player sent${if why.is_empty() { "" } else { ": ${plain(why)}" }}") },
+        "kb_gap" => told(I_GRADUATION_CAP, "No help article covers this${if v.s("topic").is_empty() { "" } else { ": ${v.s("topic")}" }}"),
+        "agent_mode" => told(I_BOT, "The agent mode here is now ${if to.is_empty() { v.o("mode") } else { to.clone() }}"),
+        "edit" => if v.s("by") == "contact" || !known { .None } else { told(I_PENCIL, "$who edited a message") },
+        "delete" => if v.s("by") == "contact" { .None } else { told(I_TRASH_2, "$who deleted a message") },
+        "rating" => told(if v.n("rating") > 0 { I_THUMBS_UP } else { I_THUMBS_DOWN }, "The player gave a thumbs ${if v.n("rating") > 0 { "up" } else { "down" }}"),
+        "blocked_bot_told" => told(I_BAN, "The player was told they're blocked"),
+        _ => told(I_INFO, if known { "$who: ${plain(kind)}" } else { capital(plain(kind)) }),
+    }
+}

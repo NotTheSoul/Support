@@ -1,0 +1,283 @@
+/// The box under a conversation: who will see what's written, macros, pictures, and sending.
+namespace support
+
+/// What somebody may write into a ticket.
+@derive(Copy) pub struct May { reply: bool, note: bool, whisper: bool, helper: bool, closed: bool }
+
+pub fn may(d: Data, t: J) -> May {
+    let manage: bool = t.b("can_manage")
+    let note: bool = t.b("can_note")
+    let agent: bool = t.s("ownership") == "agent" || t.b("info_gathering")
+    if !agent { for m in t.l("messages") { if m.s("author_kind") == "agent" { agent = true; break } } }
+    if !agent { for e in t.l("events") { let k: view str = e.s("kind"); if k == "handoff" || k == "hand_back" || k == "takeover" && e.s("data.from") == "agent" { agent = true; break } } }
+    let _ = d.live
+    May { reply: manage || note, note, whisper: agent && note, helper: !manage && note, closed: t.s("status") == "closed" }
+}
+
+/// `reply`, `note` or `whisper`.
+pub fn mode_of(u: Ui, d: Data, t: J, id: str) -> str {
+    let m: May = may(d, t)
+    let s: str = u.get("mode:$id").to_owned()
+    if s == "reply" && m.reply || s == "note" && m.note || s == "whisper" && m.whisper { return move s }
+    // While Frost has the ticket, what's written is most likely meant for Frost.
+    if m.whisper && (t.s("ownership") == "agent" || t.b("agent_typing")) { return "whisper" }
+    if m.reply { "reply" } else { "note" }
+}
+
+/// Where a ticket went when it was merged, as `id #number`.
+priv fn merged(t: J) -> (str, i64) {
+    let r: (str, i64) = ("", 0)
+    for e in t.l("events") { if e.s("kind") == "merge" && e.s("data.action") == "merged_into" { r = (e.o("data.ticket_id"), e.n("data.number")) } }
+    r
+}
+
+/// The one thing to do about a ticket right now, in a strip above the box.
+struct Strip { icon: u32, tone: u8, text: str, a: str, b: str }
+priv fn strip_of(u: Ui, d: Data, t: J) -> Option<Strip> needs { Canvas } {
+    let agent: str = frost(t)
+    if t.s("view") != "full" && !t.b("can_note") { return .None }
+    let is_mine: bool = mine(d, t)
+    if t.b("can_manage") {
+        if is_mine { for r in t.l("handover_requests") { return .Some(Strip { icon: I_ARROW_DOWN_UP, tone: NOTE, text: "${r.s("requester_name")} asks for this ticket", a: "hand:${r.n("id")}", b: "keep:${r.n("id")}" }) } }
+        if t.b("player_says_solved") && !solved(t) { return .Some(Strip { icon: I_CIRCLE_CHECK, tone: GOOD, text: "Player says solved", a: "solve", b: "" }) }
+    }
+    if t.has("escalated_at") { return .Some(Strip { icon: I_CHEVRONS_UP, tone: FROST, text: "Needs dev · asked ${if t.s("escalated_to.name").is_empty() { "" } else { "${t.s("escalated_to.name")} " }}${ago(iso(t.o("escalated_at")), u.now)}", a: "pass", b: if t.b("can_manage") { "clear" } else { "" } }) }
+    let nap: f64 = iso(t.o("snoozed_until"))
+    if nap > u.now || t.has("snooze_release") && !solved(t) { return .Some(Strip { icon: I_ALARM_CLOCK, tone: FROST, text: if nap > u.now { "Snoozed until ${clock(nap, u.now)}" } else { "Snoozed until ${t.s("snooze_release.version")} is out" }, a: if t.b("can_manage") { "wake" } else { "" }, b: "" }) }
+    if !t.b("can_manage") || solved(t) { return .None }
+    match t.o("ownership") {
+        "agent" => {
+            let rest: f64 = iso(t.o("agent_paused_until"))
+            .Some(Strip { icon: I_BOT, tone: FROST, text: if rest > u.now { "$agent paused, ${until(rest, u.now)} left" } else { "$agent has this" }, a: "take", b: if rest > u.now { "resume" } else { "pause" } })
+        },
+        "up_for_grabs" => .Some(Strip { icon: I_HAND, tone: INFO, text: if t.has("handoff_reason") { handoff_label(t.o("handoff_reason")) } else { "Nobody has this yet" }, a: "claim", b: "" }),
+        _ => if is_mine { .None } else { .Some(Strip { icon: I_USER, tone: PLAIN, text: "${if t.s("assignee_name").is_empty() { "Someone" } else { t.o("assignee_name") }} has this", a: "take", b: "ask" }) },
+    }
+}
+priv fn strip_word(s: str) -> str {
+    if s.starts_with("hand:") { return "Hand over" }
+    if s.starts_with("keep:") { return "Keep" }
+    match s { "claim" => "Claim", "take" => "Take over", "ask" => "Ask for it", "pause" => "Pause", "resume" => "Resume", "solve" => "Resolve", "pass" => "Pass on", "clear" => "Clear", "wake" => "End snooze", _ => "" }
+}
+
+/// Does what a strip's button says.
+pub fn Ui.handle(mut u: Ui, t: J, id: str, what: str) {
+    let n: str = "#${t.n("number")}"
+    if what.starts_with("hand:") { u.change(id, "strip", "POST", "/handover-request/${what[5..]}/accept", "", "Handed over", ""); return }
+    if what.starts_with("keep:") { u.change(id, "strip2", "POST", "/handover-request/${what[5..]}/keep", "", "You kept it", ""); return }
+    match what {
+        "claim" => u.change(id, "claim", "POST", "/claim", "", "Claimed $n", "claimed"),
+        "take" => u.change(id, "takeover", "POST", "/takeover", "", "$n is yours", ""),
+        "ask" => u.change(id, "ask", "POST", "/handover-request", "", "Asked ${if t.s("assignee_name").is_empty() { "the owner" } else { t.o("assignee_name") }} to hand it over", ""),
+        "pause" => u.change(id, "pause", "PUT", "/agent-pause", "", "${frost(t)} is paused here for 30 minutes", ""),
+        "resume" => u.change(id, "pause", "DELETE", "/agent-pause", "", "${frost(t)} carries on", ""),
+        "clear" => u.change(id, "clear", "DELETE", "/escalate", "", "Escalation cleared", ""),
+        "wake" => u.change(id, "wake", "PUT", "", "{\"snoozed_until\":null}", "Snooze ended", ""),
+        "pass" => u.sheet("escalate", id),
+        "solve" => {
+            let as_: str = if t.s("suggested_resolution").is_empty() { "fixed" } else { t.o("suggested_resolution") }
+            if as_ == "third_party_mod" || as_ == "bug_filed" { u.sheet("resolve", id) } else { u.change(id, "solve", "PUT", "", obj(["status", quote("resolved"), "resolution", quote(as_)]), "Resolved as ${resolution_label(as_)}", "") }
+        },
+        _ => {},
+    }
+}
+priv fn strip_key(s: str) -> str { if s.starts_with("hand:") { "strip" } else if s.starts_with("keep:") { "strip2" } else { match s { "take" => "takeover", "resume" => "pause", _ => s.clone() } } }
+
+pub const BOX: f32 = 46.0
+
+/// How much of the screen the box and its strip take, down to the edge.
+pub fn Ui.say_height(mut u: Ui, d: Data, t: J, id: str) -> f32 needs { Canvas } {
+    let m: May = may(d, t)
+    let (_, gone) = merged(t)
+    if gone != 0 || !m.note { return 64.0 }
+    let h: f32 = 58.0 + u.box_height(id) + 10.0
+    if u.ime == 0.0 && strip_of(u, d, t).is_some() { h += 52.0 }
+    if !u.get("macro:$id").is_empty() { h += 34.0 }
+    if u.picked(id) > 0 { h += 74.0 }
+    h
+}
+priv fn Ui.box_height(mut u: Ui, id: str) -> f32 needs { Canvas } {
+    let most: f32 = if u.ime > 0.0 { 150.0 } else { 118.0 }
+    std.num.clamp(u.typed_height("say:$id", u.w - 14.0 - 54.0 - 16.0 - 44.0 - 62.0, 15.0, 0) + 24.0, BOX, most)
+}
+/// How many pictures wait to be sent with the next message.
+pub fn Ui.picked(u: Ui, id: str) -> u64 { let s: view str = u.get("pics:$id"); if s.is_empty() { return 0 }; let n: u64 = 1; for i in 0..s.len() { if s.byte(i) == 10 { n += 1 } }; n }
+
+pub fn Ui.say_panel(mut u: Ui, d: Data, t: J, id: str, low: f32) needs { Canvas } {
+    let l: Look = u.look
+    let m: May = may(d, t)
+    let tall: f32 = u.say_height(d, t, id)
+    let y: f32 = low - tall
+    let (to, number) = merged(t)
+    if number != 0 || !m.note {
+        Canvas.corners(0.0, y, u.w, u.h - y, 24.0, 24.0, 0.0, 0.0, l.low)
+        Canvas.icon(if number != 0 { I_GIT_MERGE } else { I_LOCK }, 20.0, y + 23.0, 18.0, l.dim)
+        let _ = u.line(if number != 0 { "Merged into #$number" } else { "Writing needs Manage support" }, 50.0, y + 32.0, u.w - 180.0, 14.0, SEMI, l.ink)
+        if number != 0 && !to.is_empty() { if u.button(key("sy.to"), "Open", .None, u.w - 106.0, y + 11.0, 92.0, 42.0, TONAL, false) { u.go("ticket", to) } }
+        return
+    }
+    if u.ime == 0.0 {
+        if strip_of(u, d, t) is .Some(s) {
+            Canvas.rect(14.0, y, u.w - 28.0, 44.0, 16.0, l.back(s.tone))
+            Canvas.icon(s.icon, 27.0, y + 13.0, 18.0, l.fore(s.tone))
+            let right: f32 = u.w - 20.0
+            for a in [s.a.clone(), s.b.clone()] {
+                if a.is_empty() { continue }
+                let w: str = strip_word(a)
+                let bw: f32 = u.width(w, 13.0, BOLD) + 26.0
+                let me: u64 = key_s("strip", a)
+                right -= bw
+                if u.tap(me, right - 3.0, y - 2.0, bw + 6.0, 48.0) { u.handle(t, id, a) }
+                let main: bool = a == s.a
+                Canvas.rect(right, y + 6.0, bw, 32.0, 16.0, if main { l.main } else { faint(l.fore(s.tone), 0.16) })
+                let g: f32 = u.glow(me)
+                if g > 0.01 { Canvas.rect(right, y + 6.0, bw, 32.0, 16.0, faint(l.ink, 0.14 * g)) }
+                let ink: u32 = if main { l.on_main } else { l.fore(s.tone) }
+                if d.sent("${strip_key(a)}:$id") { u.spin(right + bw / 2.0, y + 22.0, 6.0, 2.0, ink) } else { u.mid(w, right + bw / 2.0, y + 22.0, 13.0, BOLD, MID, ink) }
+                right -= 6.0
+            }
+            let _ = u.line(s.text, 53.0, y + 22.0, right - 56.0, 13.5, SEMI, if s.tone == PLAIN { l.ink } else { l.fore(s.tone) })
+            y += 52.0
+        }
+    }
+    // Nothing of the conversation can be pressed through the panel.
+    u.spot(key("sy.panel"), TAP, 0.0, y, u.w, u.h - y)
+    Canvas.corners(0.0, y, u.w, u.h - y, 24.0, 24.0, 0.0, 0.0, l.low)
+
+    let mode: str = mode_of(u, d, t, id)
+    let (icon, back, ink) = match mode { "note" => (I_LOCK, l.note, l.on_note), "whisper" => (I_BOT, l.frost, l.on_frost), _ => (I_REPLY, l.pick, l.on_pick) }
+    // The mode in use, with its name, and the others one tap away.
+    let x: f32 = 14.0
+    let cy: f32 = y + 29.0
+    for o in ["reply", "note", "whisper"] {
+        if o == "reply" && !m.reply || o == "note" && !m.note || o == "whisper" && !m.whisper { continue }
+        let on: bool = o == mode
+        let me: u64 = key_s("mode", o)
+        let word: str = match o { "note" => "Note", "whisper" => "Whisper", _ => if m.helper { "Helper reply" } else { "Reply" } }
+        let w: f32 = if on { u.width(word, 14.0, BOLD) + 48.0 } else { 40.0 }
+        if u.tap(me, x - 2.0, cy - 22.0, w + 4.0, 44.0) && !on { u.set("mode:$id", o) }
+        let oi: u32 = match o { "note" => I_LOCK, "whisper" => I_BOT, _ => I_REPLY }
+        Canvas.rect(x, cy - 18.0, w, 36.0, 18.0, if on { back } else { l.high })
+        let g: f32 = u.glow(me)
+        if g > 0.01 { Canvas.rect(x, cy - 18.0, w, 36.0, 18.0, faint(l.ink, 0.1 * g)) }
+        Canvas.icon(oi, x + (if on { 14.0 } else { 11.0 }), cy - 9.0, 18.0, if on { ink } else { l.dim })
+        if on { u.mid(word, x + 37.0, cy, 14.0, BOLD, LEFT, ink) }
+        x += w + 6.0
+    }
+    if u.knob(key("sy.more"), I_ELLIPSIS, u.w - 34.0, cy, 18.0, 21.0, 0, l.dim) { u.sheet("send", id) }
+    let whom: str = match mode { "note" => "Only staff see this", "whisper" => "Only staff and ${frost(t)}", _ => if m.closed { "Closed, notes only" } else if t.s("ownership") == "agent" { "Takes it from ${frost(t)}" } else { "Visible to ${player(t)}" } }
+    let _ = u.line(whom, x + 4.0, cy, u.w - 60.0 - x, 12.5, REG, if mode == "reply" && (m.closed || t.s("ownership") == "agent") { l.on_note } else { l.dim })
+    y += 54.0
+
+    let using: str = u.get("macro:$id").to_owned()
+    if !using.is_empty() {
+        let name: str = u.get("macro.name:$id").to_owned()
+        Canvas.icon(I_ZAP, 20.0, y + 6.0, 15.0, l.main)
+        let _ = u.line(name, 42.0, y + 13.5, u.w - 100.0, 13.0, SEMI, l.main)
+        if u.knob(key("sy.mx"), I_X, u.w - 34.0, y + 13.0, 14.0, 15.0, 0, l.dim) { u.set("macro:$id", ""); u.set("macro.name:$id", "") }
+        y += 34.0
+    }
+    if u.picked(id) > 0 { u.picture_strip(d, id, y); y += 74.0 }
+
+    let h: f32 = u.box_height(id)
+    let plus: f32 = y + h - BOX / 2.0
+    if u.knob(key("sy.plus"), I_PLUS, 36.0, plus, 22.0, 21.0, l.high, l.ink) { u.sheet("attach", id) }
+    let bx: f32 = 68.0
+    let bw: f32 = u.w - 14.0 - 54.0 - bx
+    let name: str = "say:$id"
+    if u.tap(key("sy.box"), bx, y, bw - 40.0, h) { u.acts.push(.Focus(name.clone())) }
+    Canvas.rect(bx, y, bw, h, 23.0, if l.dark { l.bg } else { l.card })
+    if u.knob(key("sy.macro"), I_ZAP, bx + bw - 23.0, plus, 18.0, 19.0, 0, l.main) { u.sheet("macros", id) }
+    let lead: f32 = 15.0 * 1.4 * l.font
+    let hint: str = match mode { "note" => "Note for the team", "whisper" => "Tell ${frost(t)} something", _ => "Message…" }
+    u.words(name, hint, bx + 17.0, y + (BOX - lead) / 2.0, bw - 17.0 - 44.0, h - (BOX - lead), 15.0, 0)
+
+    let ready: bool = (!u.get(name).trim().is_empty() || u.picked(id) > 0) && !(mode == "reply" && m.closed)
+    let sx: f32 = u.w - 14.0 - 48.0
+    let me: u64 = key("sy.send")
+    let hit: u8 = u.tap_hold(me, sx - 4.0, plus - 27.0, 56.0, 54.0)
+    if hit == 1 && ready { u.acts.push(.Do { what: "say", id: id.clone() }) }
+    if hit == 2 { u.sheet("send", id) }
+    let k: f32 = u.ease(me, if ready { 1.0 } else { 0.0 }, 22.0)
+    let on: u32 = match mode { "note" => l.on_note, "whisper" => l.on_frost, _ => l.main }
+    Canvas.rect(sx, plus - 23.0, 48.0, 46.0, 16.0, mix(l.high, on, k))
+    let g: f32 = u.glow(me)
+    if g > 0.01 { Canvas.rect(sx, plus - 23.0, 48.0, 46.0, 16.0, faint(l.ink, 0.16 * g)) }
+    Canvas.icon(if mode == "reply" { I_SEND } else { icon }, sx + 14.0, plus - 10.0, 20.0, mix(l.dim, if mode == "reply" { l.on_main } else { l.low }, k))
+    let count: u64 = u.get(name).len()
+    if count > 3500 { let left: i64 = 4000 - letters(u.get(name)); u.mid("$left", sx + 24.0, plus - 32.0, 11.0, SEMI, MID, if left < 0 { l.on_bad } else { l.dim }) }
+}
+
+pub fn letters(s: str) -> i64 { let n: i64 = 0; for _ in s.chars() { n += 1 }; n }
+
+priv fn Ui.picture_strip(mut u: Ui, d: Data, id: str, y: f32) needs { Canvas } {
+    let x: f32 = 68.0
+    let names: str = u.get("pics:$id").to_owned()
+    for p in names.split("\n") {
+        let one: str = p.clone()
+        let (pic, _, _, bad) = u.photo(d, one)
+        if pic != 0 { Canvas.image(pic, x, y + 2.0, 62.0, 62.0, 14.0) } else { Canvas.rect(x, y + 2.0, 62.0, 62.0, 14.0, u.look.high); if bad { Canvas.icon(I_IMAGE, x + 21.0, y + 23.0, 20.0, u.look.dim) } }
+        if u.knob(key_s("unpic", one), I_X, x + 54.0, y + 10.0, 11.0, 13.0, u.look.ink, u.look.bg) {
+            let kept: str = ""
+            for q in names.split("\n") { if q != one { if !kept.is_empty() { kept.push("\n") }; kept.push(q) } }
+            u.set("pics:$id", kept)
+        }
+        x += 70.0
+    }
+}
+
+// ── sending ─────────────────────────────────────────────────────────────────────────────────
+
+/// Sends what's in the box. `how`: "", "helper", "whisper", "note", "triage", "ask" (whether it's fixed) or "resolve".
+pub fn App.say(mut a: App, id: str, how: str) {
+    let path: str = ticket_path(id, "")
+    if !a.d.has(path) { return }
+    let text: str = a.ui.get("say:$id").trim()
+    let pics: str = a.ui.get("pics:$id").to_owned()
+    if text.is_empty() && pics.is_empty() { a.tell("There's nothing written yet.", true); return }
+    if letters(text) > 4000 { a.tell(trouble(422, "too_long", ""), true); return }
+    let mode: str = if how == "whisper" || how == "note" { how.clone() } else if how.is_empty() { mode_of(a.ui, a.d, a.d.doc(path), id) } else { "reply" }
+    let m: May = may(a.d, a.d.doc(path))
+    let owner: str = a.d.doc(path).o("ownership")
+    let its_mine: bool = mine(a.d, a.d.doc(path))
+    if mode == "reply" && m.closed { a.tell("This ticket is closed. Notes still work.", true); return }
+    let helper: bool = mode == "reply" && (m.helper || how == "helper")
+    // Somebody else has it: asks what to do before anything reaches the player.
+    if mode == "reply" && !helper && (owner == "agent" || (owner == "claimed" || owner == "assigned") && !its_mine) { a.ui.set("then:$id", how); a.sheet("owner", id); return }
+    if how == "resolve" { a.sheet("resolve", id); a.ui.set("resolve.send", "1"); return }
+    a.really_say(id, mode, helper, how)
+}
+
+/// Puts the message on its way and empties the box. `after` is the body of the change that follows once it's there.
+pub fn App.really_say(mut a: App, id: str, mode: str, helper: bool, how: str) {
+    let text: str = a.ui.get("say:$id").trim()
+    let macro_: str = a.ui.get("macro:$id").to_owned()
+    let o: J = json_obj()
+    o.set("content", json_say(text))
+    o.set("internal", json_flag(mode != "reply"))
+    if mode == "whisper" { o.set("to_agent", json_flag(true)) }
+    if helper { o.set("as_helper", json_flag(true)) }
+    if how == "triage" { o.set("triage", json_flag(true)) }
+    if how == "ask" { o.set("offers_fix", json_flag(true)) }
+    if !macro_.is_empty() && mode == "reply" { o.set("macro_id", json_say(macro_)) }
+    let pics: str = a.ui.get("pics:$id").to_owned()
+    if !pics.is_empty() { a.send_pictures(id, text, mode, move o, pics) }
+    else { a.post(id, text, mode, o.write(), ticket_path(id, "/messages")) }
+    a.write("say:$id", "")
+    a.ui.set("macro:$id", "")
+    a.ui.set("macro.name:$id", "")
+    a.ui.set("pics:$id", "")
+    a.keep_drafts()
+    // What was just written is looked at next.
+    let r: u64 = a.ui.roll_of(key_s("ticket", id))
+    a.ui.rolls[r].stick = true
+    a.ui.rolls[r].aim = a.ui.rolls[r].max + 4000.0
+}
+
+/// Adds to what's in the box, below what's there already.
+pub fn App.add_text(mut a: App, id: str, s: str) {
+    let was: str = a.ui.get("say:$id").to_owned()
+    if was.contains(s) && !s.is_empty() { return }
+    a.write("say:$id", if was.trim().is_empty() { s.clone() } else { "${was.trim_end()}\n\n$s" })
+    a.keep_drafts()
+}

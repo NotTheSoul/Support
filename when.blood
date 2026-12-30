@@ -1,0 +1,130 @@
+/// Dates and lengths of time, worded the way the dashboard words them. Times are seconds since 1970.
+namespace support
+
+pub const MINUTE: f64 = 60.0
+pub const HOUR: f64 = 3600.0
+pub const DAY: f64 = 86400.0
+
+@derive(Copy) pub struct Date { year: i64, month: i64, day: i64, hour: i64, min: i64, sec: i64, week: i64, days: i64 }
+
+pub const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+pub const WEEK: [str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+
+/// Days since 1970 of a date.
+pub fn days_of(year: i64, month: i64, day: i64) -> i64 {
+    let y: i64 = if month <= 2 { year - 1 } else { year }
+    let era: i64 = (if y >= 0 { y } else { y - 399 }) / 400
+    let yoe: i64 = y - era * 400
+    let doy: i64 = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1
+    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+}
+
+pub fn date_of(t: i64) -> Date {
+    let days: i64 = (if t >= 0 { t } else { t - 86399 }) / 86400
+    let left: i64 = t - days * 86400
+    let z: i64 = days + 719468
+    let era: i64 = (if z >= 0 { z } else { z - 146096 }) / 146097
+    let doe: i64 = z - era * 146097
+    let yoe: i64 = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy: i64 = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp: i64 = (5 * doy + 2) / 153
+    let month: i64 = if mp < 10 { mp + 3 } else { mp - 9 }
+    Date {
+        year: yoe + era * 400 + (if month <= 2 { 1 } else { 0 }), month, day: doy - (153 * mp + 2) / 5 + 1,
+        hour: left / 3600, min: left / 60 % 60, sec: left % 60, week: ((days % 7) + 11) % 7, days,
+    }
+}
+
+/// `2026-12-30T14:46:12.123Z` as seconds. 0 when it's no date.
+pub fn iso(s: str) -> f64 {
+    if s.len() < 10 { return 0.0 }
+    let t: f64 = (days_of(digits(s, 0, 4), digits(s, 5, 7), digits(s, 8, 10)) * 86400).to_f64()
+    if digits(s, 5, 7) == 0 || digits(s, 8, 10) == 0 { return 0.0 }
+    if s.len() >= 16 { t += (digits(s, 11, 13) * 3600 + digits(s, 14, 16) * 60).to_f64() }
+    if s.len() >= 19 { t += digits(s, 17, 19).to_f64() }
+    let i: u64 = 19
+    if s.len() > 20 && s.byte(19) == 46 {
+        let unit: f64 = 0.1
+        i = 20
+        while i < s.len() && s.byte(i) >= 48 && s.byte(i) <= 57 { t += (s.byte(i) - 48).to_f64() * unit; unit /= 10.0; i += 1 }
+    }
+    if i + 6 <= s.len() && (s.byte(i) == 43 || s.byte(i) == 45) {
+        let off: f64 = (digits(s, i + 1, i + 3) * 3600 + digits(s, i + 4, i + 6) * 60).to_f64()
+        t = if s.byte(i) == 43 { t - off } else { t + off }
+    }
+    t
+}
+
+priv fn digits(s: str, from: u64, to: u64) -> i64 {
+    let v: i64 = 0
+    if to > s.len() { return 0 }
+    for i in from..to { let c: u8 = s.byte(i); if c < 48 || c > 57 { return 0 }; v = v * 10 + (c - 48).to_i64() }
+    v
+}
+
+pub fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Seconds as the UTC text the backend takes.
+pub fn iso_text(t: f64) -> str { let d: Date = date_of(std.f64.floor(t).to_i64()); "${d.year}-${two(d.month)}-${two(d.day)}T${two(d.hour)}:${two(d.min)}:${two(d.sec)}Z" }
+
+pub fn span(secs: f64, precise: bool) -> str {
+    if secs < MINUTE { return "now" }
+    let s: i64 = secs.to_i64()
+    if secs < HOUR { return "${s / 60} m" }
+    if secs < DAY {
+        let h: i64 = s / 3600
+        let m: i64 = s % 3600 / 60
+        return if precise && m > 0 && h < 10 { "$h h $m m" } else { "$h h" }
+    }
+    "${s / 86400} d"
+}
+
+pub fn ago(t: f64, now: f64) -> str { if t <= 0.0 { "never" } else if now - t < MINUTE { "just now" } else { "${span(now - t, false)} ago" } }
+pub fn until(t: f64, now: f64) -> str { if t <= 0.0 { "" } else if t <= now { "now" } else { span(t - now, true) } }
+
+/// The date on this phone's clock.
+pub fn local(t: f64) -> Date needs { Canvas } { let s: i64 = std.f64.floor(t).to_i64(); date_of(s + Canvas.east(s)) }
+
+pub fn hours(d: Date) -> str { "${two(d.hour)}:${two(d.min)}" }
+pub fn month_name(d: Date) -> str { MONTHS[(d.month - 1).to_u64()] }
+
+/// `14:46`, `Yesterday 14:46`, `Tue 14:46` or `Dec 24, 14:46`.
+pub fn clock(t: f64, now: f64) -> str needs { Canvas } {
+    if t <= 0.0 { return "" }
+    let d: Date = local(t)
+    let n: i64 = local(now).days - d.days
+    let time: str = hours(d)
+    if n == 0 { time } else if n == 1 { "Yesterday $time" } else if n > 1 && n < 7 { "${WEEK[d.week.to_u64()]} $time" } else { "${month_name(d)} ${d.day}, $time" }
+}
+
+/// `Today`, `Yesterday`, `Tuesday`'s short name or `Dec 24, 2026`.
+pub fn day_word(t: f64, now: f64) -> str needs { Canvas } {
+    let d: Date = local(t)
+    let n: i64 = local(now).days - d.days
+    if n <= 0 { "Today" } else if n == 1 { "Yesterday" } else if n < 7 { WEEK[d.week.to_u64()] } else { day_text(t) }
+}
+
+pub fn day_text(t: f64) -> str needs { Canvas } { if t <= 0.0 { return "" }; let d: Date = local(t); "${month_name(d)} ${d.day}, ${d.year}" }
+pub fn date_time(t: f64) -> str needs { Canvas } { if t <= 0.0 { return "" }; let d: Date = local(t); "${month_name(d)} ${d.day}, ${d.year}, ${hours(d)}" }
+
+pub fn size_text(n: i64) -> str {
+    if n < 1024 { return "$n B" }
+    if n < 1048576 { return "${(n + 512) / 1024} KB" }
+    let t: i64 = std.f64.round(n.to_f64() / 104857.6).to_i64()
+    if t % 10 == 0 { "${t / 10} MB" } else { "${t / 10}.${t % 10} MB" }
+}
+
+test "dates" {
+    assert iso("1970-01-01T00:00:00Z") == 0.0
+    assert iso("2026-12-30T14:46:12Z") == 1798641972.0
+    assert iso("2026-12-30T16:46:12.500+02:00") == 1798641972.5
+    assert iso("nonsense!!!") == 0.0
+    assert iso_text(1798641972.0) == "2026-12-30T14:46:12Z"
+    assert date_of(1798641972).week == 3
+    assert date_of(0).week == 4
+    assert iso_text(iso("2024-02-29T23:59:59Z")) == "2024-02-29T23:59:59Z"
+    assert span(59.0, true) == "now"
+    assert span(3700.0, true) == "1 h 1 m"
+    assert span(90000.0, true) == "1 d"
+    assert size_text(2600000) == "2.5 MB"
+}

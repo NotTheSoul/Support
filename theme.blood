@@ -1,0 +1,144 @@
+/// Colours and sizes, worked out from what's chosen in the theme editor.
+namespace support
+
+@derive(Copy) pub struct Look {
+    dark: bool
+    bg: u32
+    /// Cards and fields.
+    card: u32
+    /// Something on a card.
+    high: u32
+    low: u32
+    ink: u32
+    dim: u32
+    line: u32
+    edge: u32
+    main: u32
+    on_main: u32
+    /// Chosen or important, in the main colour.
+    pick: u32
+    on_pick: u32
+    frost: u32
+    on_frost: u32
+    note: u32
+    on_note: u32
+    good: u32
+    on_good: u32
+    bad: u32
+    on_bad: u32
+    mine: u32
+    theirs: u32
+    /// Bubble corners in dp, avatar corners as a share of the size, and how much bigger text is.
+    round: f32
+    head: f32
+    font: f32
+}
+
+pub struct Preset { id: str, name: str, main: [u32; 2], bg: [u32; 2], card: [u32; 2], frost: [u32; 2] }
+
+/// Dark first, light second.
+pub const PRESETS: [Preset; 12] = [
+    Preset { id: "polyfrost", name: "Polyfrost", main: [0xBFD7FFFF, 0x1A56B0FF], bg: [0x000000FF, 0xF6F8FCFF], card: [0x14171DFF, 0xEBEFF7FF], frost: [0xC8B6FFFF, 0x5238A3FF] },
+    Preset { id: "blurple", name: "Discord", main: [0x8EA1F8FF, 0x4E5ED6FF], bg: [0x1A1C24FF, 0xF9FAFFFF], card: [0x262936FF, 0xECEFFAFF], frost: [0xCBB6FFFF, 0x5D3FD3FF] },
+    Preset { id: "emerald", name: "Emerald", main: [0x6CE5B1FF, 0x0E7C5AFF], bg: [0x0F1A17FF, 0xF8FCFAFF], card: [0x1A2B26FF, 0xEAF3EFFF], frost: [0x9CD7FFFF, 0x2A5E9EFF] },
+    Preset { id: "sunset", name: "Sunset", main: [0xFFB27DFF, 0xBA4E16FF], bg: [0x1C1414FF, 0xFFFAF7FF], card: [0x2C201FFF, 0xF8ECE6FF], frost: [0xE0B3FFFF, 0x6E3EA8FF] },
+    Preset { id: "crimson", name: "Crimson", main: [0xFF9BA4FF, 0xB3263EFF], bg: [0x1A1215FF, 0xFFF8F9FF], card: [0x291D21FF, 0xF6E9ECFF], frost: [0xC9BFFFFF, 0x5744A8FF] },
+    Preset { id: "violet", name: "Violet", main: [0xC6AEFFFF, 0x6139B8FF], bg: [0x15121FFF, 0xFAF8FFFF], card: [0x241F33FF, 0xEEEAFAFF], frost: [0xA0E4FFFF, 0x1A668AFF] },
+    Preset { id: "cyan", name: "Glacier", main: [0x7BE4F5FF, 0x00738AFF], bg: [0x0D171BFF, 0xF7FCFDFF], card: [0x17282FFF, 0xE6F2F5FF], frost: [0xCCB8FFFF, 0x5940A0FF] },
+    Preset { id: "mono", name: "Graphite", main: [0xD6DCE5FF, 0x2E3742FF], bg: [0x121316FF, 0xFAFAFBFF], card: [0x1F2126FF, 0xECEEF1FF], frost: [0xBDC7D8FF, 0x475569FF] },
+    Preset { id: "catppuccin_latte", name: "Latte", main: [0x1E66F5FF, 0x1E66F5FF], bg: [0xEFF1F5FF, 0xEFF1F5FF], card: [0xDCE0E8FF, 0xDCE0E8FF], frost: [0x8839EFFF, 0x8839EFFF] },
+    Preset { id: "catppuccin_frappe", name: "Frappe", main: [0x8CAAEEFF, 0x1E66F5FF], bg: [0x303446FF, 0xEFF1F5FF], card: [0x414559FF, 0xCCD0DAFF], frost: [0xCA9EE6FF, 0x8839EFFF] },
+    Preset { id: "catppuccin_macchiato", name: "Macchiato", main: [0x8AADF4FF, 0x1E66F5FF], bg: [0x24273AFF, 0xEFF1F5FF], card: [0x363A4FFF, 0xDCE0E8FF], frost: [0xC6A0F6FF, 0x8839EFFF] },
+    Preset { id: "catppuccin_mocha", name: "Mocha", main: [0xCBA6F7FF, 0x8839EFFF], bg: [0x1E1E2EFF, 0xEFF1F5FF], card: [0x313244FF, 0xDCE0E8FF], frost: [0x89B4FAFF, 0x1E66F5FF] },
+]
+
+@inline priv fn part(c: u32, shift: u32) -> f32 { ((c >> shift) & 0xFF).to_f32() }
+priv fn lerp8(a: u32, b: u32, shift: u32, t: f32) -> u32 { std.num.clamp(part(a, shift) + (part(b, shift) - part(a, shift)) * t + 0.5, 0.0, 255.0).to_u32() << shift }
+
+/// `a` with `t` of `b` in it.
+pub fn mix(a: u32, b: u32, t: f32) -> u32 { lerp8(a, b, 24, t) | lerp8(a, b, 16, t) | lerp8(a, b, 8, t) | lerp8(a, b, 0, t) }
+/// The same colour, see-through.
+pub fn faint(c: u32, a: f32) -> u32 { (c & 0xFFFFFF00) | std.num.clamp((c & 0xFF).to_f32() * a, 0.0, 255.0).to_u32() }
+
+pub fn bright(c: u32) -> f32 { (0.2126 * part(c, 24) + 0.7152 * part(c, 16) + 0.0722 * part(c, 8)) / 255.0 }
+
+pub fn preset(id: str) -> u64 { for i in 0..PRESETS.len() { if PRESETS[i].id == id { return i } }; 0 }
+
+/// `#BFD7FF` as a colour. 0 when it isn't one.
+pub fn hex_color(s: str) -> u32 {
+    let v: u32 = 0
+    let n: u32 = 0
+    for i in 0..s.len() {
+        let c: u32 = s.byte(i).to_u32()
+        if c == 35 && i == 0 { continue }
+        let d: u32 = if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else if c >= 65 && c <= 70 { c - 55 } else { return 0 }
+        if n >= 6 { return 0 }
+        v = v * 16 + d
+        n += 1
+    }
+    if n == 6 { (v << 8) | 0xFF } else { 0 }
+}
+pub fn color_hex(c: u32) -> str {
+    let out: str = "#"
+    for i in 0..6 { let d: u32 = (c >> (28 - i.to_u32() * 4)) & 15; out.push(letter_text(if d < 10 { 48 + d } else { 55 + d })) }
+    out
+}
+
+priv fn own(given: u32, fallback: u32) -> u32 { if given != 0 { given } else { fallback } }
+
+/// The settings `t` holds: `mode` system, light or dark, `amoled`, `preset`, and colours of your own.
+pub fn look_of(t: J, night: bool) -> Look {
+    let mode: str = t.s("mode").to_owned()
+    let dark: bool = if mode == "light" { false } else if mode == "dark" { true } else { night }
+    let amoled: bool = dark && t.s("amoled") != "false"
+    let p: view Preset = PRESETS[preset(t.s("preset"))]
+    let i: u64 = if dark { 0 } else { 1 }
+    let bg: u32 = own(hex_color(t.s("bg")), if amoled { 0x000000FF } else { p.bg[i] })
+    let card: u32 = own(hex_color(t.s("card")), if amoled { 0x14171DFF } else { p.card[i] })
+    let main: u32 = own(hex_color(t.s("main")), p.main[i])
+    let frost: u32 = own(hex_color(t.s("frost")), p.frost[i])
+    let note: u32 = own(hex_color(t.s("note")), if dark { 0xF2B581FF } else { 0x8A4B08FF })
+    let far: u32 = if dark { 0xFFFFFFFF } else { 0x000000FF }
+    let pick: u32 = mix(bg, main, if dark { 0.24 } else { 0.14 })
+    let round: f32 = t.f("round").to_f32()
+    let head: f32 = t.f("head").to_f32()
+    let font: f32 = t.f("font").to_f32()
+    Look {
+        dark, bg, card,
+        high: mix(card, far, if dark { 0.06 } else { 0.05 }), low: mix(bg, card, 0.65),
+        ink: if dark { 0xEFF3FAFF } else { 0x101826FF },
+        dim: if dark { mix(bg, 0x9AA7BAFF, 0.85) } else { mix(bg, 0x53647AFF, 0.88) },
+        line: mix(card, far, if dark { 0.12 } else { 0.10 }), edge: mix(card, far, if dark { 0.24 } else { 0.20 }),
+        main, on_main: if bright(main) > 0.56 { 0x10161DFF } else { 0xF6F9FCFF },
+        pick, on_pick: mix(main, far, if dark { 0.26 } else { 0.22 }),
+        frost: mix(bg, frost, if dark { 0.22 } else { 0.14 }), on_frost: frost,
+        note: mix(bg, note, if dark { 0.20 } else { 0.16 }), on_note: note,
+        good: if dark { 0x112A20FF } else { 0xD8F3E6FF }, on_good: if dark { 0x5AD19AFF } else { 0x0E6A4CFF },
+        bad: if dark { 0x361D21FF } else { 0xFFE4E6FF }, on_bad: if dark { 0xF29A9AFF } else { 0xA62936FF },
+        mine: own(hex_color(t.s("mine")), pick), theirs: own(hex_color(t.s("theirs")), card),
+        round: if round > 0.0 { std.num.clamp(round, 4.0, 24.0) } else { 20.0 },
+        head: if t.has("head") { std.num.clamp(head, 0.0, 50.0) / 100.0 } else { 0.24 },
+        font: if font > 0.0 { std.num.clamp(font, 0.85, 1.25) } else { 1.0 },
+    }
+}
+
+/// What a badge or an icon's circle says about its content.
+pub const PLAIN: u8 = 0
+pub const INFO: u8 = 1
+pub const NOTE: u8 = 2
+pub const FROST: u8 = 3
+pub const GOOD: u8 = 4
+pub const BAD: u8 = 5
+pub fn Look.back(l: Look, tone: u8) -> u32 { match tone { INFO => l.pick, NOTE => l.note, FROST => l.frost, GOOD => l.good, BAD => l.bad, _ => l.line } }
+pub fn Look.fore(l: Look, tone: u8) -> u32 { match tone { INFO => l.on_pick, NOTE => l.on_note, FROST => l.on_frost, GOOD => l.on_good, BAD => l.on_bad, _ => l.dim } }
+
+test "colours" {
+    assert hex_color("#BFD7FF") == 0xBFD7FFFF
+    assert hex_color("BFD7F") == 0
+    assert color_hex(0x14171DFF) == "#14171D"
+    assert mix(0x000000FF, 0xFFFFFFFF, 0.5) == 0x808080FF
+    let l = look_of(json_nil(), true)
+    assert l.bg == 0x000000FF
+    assert l.main == 0xBFD7FFFF
+    assert look_of(parsed("{\"mode\":\"light\",\"preset\":\"emerald\"}"), true).main == 0x0E7C5AFF
+}

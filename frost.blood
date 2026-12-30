@@ -1,0 +1,741 @@
+/// Frost and the prepared answers: quality review, support settings, macros, rules and numbers.
+namespace support
+
+pub const MODES: [str; 4] = ["off", "shadow", "draft", "send"]
+
+// ── quality review ──────────────────────────────────────────────────────────────────────────
+
+priv fn source_word(s: str) -> str { match s { "sample" => "Sample", "flag" => "Flagged", "thumbs_down" => "Thumbs down", "reopen" => "Reopened", "canary" => "Canary", _ => capital(plain(s)) } }
+priv fn verdict_tone(s: str) -> u8 { match s { "good" => GOOD, "wrong" => NOTE, "harmful" => BAD, _ => INFO } }
+
+pub fn page_reviews(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    u.bar("Quality review", "", 0.0)
+    u.column()
+    u.y = u.from
+    let tab: str = u.pick("rv.tab", "open")
+    if u.chips("rv.tab", ["open", "reviewed"], ["To review", "Reviewed"], tab) is .Some(x) { u.set("rv.tab", x) }
+    u.gap(6.0)
+    let src: str = u.get("rv.src").to_owned()
+    if u.chips("rv.src", ["", "flag", "thumbs_down", "reopen", "sample", "canary"], ["Everything", "Flagged", "Thumbs down", "Reopened", "Samples", "Canary"], src) is .Some(x) { u.set("rv.src", x) }
+    u.from = u.y + 8.0
+    u.begin(p.key)
+    let path: str = "/reviews${query(["status", tab.clone(), if src.is_empty() { "" } else { "source" }, src.clone()])}"
+    if u.waits(d, path, 60.0, 6, 78.0) {
+        let pages: Vec<str> = u.paged(d, path)
+        let n: u64 = 0
+        for q in pages { n += d.doc(q).items().len() }
+        let i: u64 = 0
+        for q in pages {
+            for r in d.doc(q).items() {
+                let said: str = plain_text(if r.has("note") { r.o("note") } else if r.has("message_content") { r.o("message_content") } else { r.o("subject") })
+                let state: str = if r.has("verdict") { capital(r.o("verdict")) } else { source_word(r.o("source")) }
+                if u.row(key_s("rv", r.o("id")), Row { title: if r.has("subject") { title_of(r) } else { "Ticket #${r.n("number")}" }, sub: "$state · #${r.n("number")} · ${ago(iso(r.o("created_at")), u.now)}${if said.is_empty() { "" } else { "\n$said" }}", icon: .Some(match r.o("source") { "flag" => I_FLAG, "thumbs_down" => I_THUMBS_DOWN, "reopen" => I_ROTATE_CCW, _ => I_BADGE_CHECK }), tone: if r.has("verdict") { verdict_tone(r.o("verdict")) } else if r.s("source") == "flag" || r.s("source") == "thumbs_down" { NOTE } else { INFO } }, i, n) { u.sheet("review", r.o("id")) }
+                i += 1
+            }
+        }
+        if n == 0 { u.nothing(I_BADGE_CHECK, if tab == "open" { "Nothing to review" } else { "Nothing here" }, "Flagged and sampled replies of Frost show up here.", GOOD) } else { u.show_more(d, pages) }
+    }
+    u.end()
+}
+
+pub fn sheet_review(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    let l: Look = u.look
+    for q in d.docs {
+        if !q.path.starts_with("/reviews") { continue }
+        for r in q.v.items() {
+            if r.s("id") != id { continue }
+            u.sheet_title(if r.has("subject") { title_of(r) } else { "Ticket #${r.n("number")}" }, "${source_word(r.o("source"))}${if r.has("flag_kind") { " as ${plain(r.o("flag_kind"))}" } else { "" }}${if r.has("created_by_name") { " by ${r.s("created_by_name")}" } else { "" }} · ${ago(iso(r.o("created_at")), u.now)}")
+            if r.has("note") { let _ = u.banner(key("rv.note"), "", r.o("note"), I_FLAG, NOTE, "", false); u.gap(8.0) }
+            if r.has("message_content") {
+                let s: str = r.o("message_content")
+                let b: u64 = u.lay(key(s), s, u.wide - 32.0, 14.5, REG, true)
+                let h: f32 = u.blocks[b].h + 28.0
+                Canvas.rect(u.x, u.y, u.wide, h, 20.0, l.mine)
+                u.block(b, u.x + 16.0, u.y + 14.0, LEFT, l.ink)
+                u.gap(h + 8.0)
+            }
+            if u.row(key("rv.t"), Row { title: "Open ticket #${r.n("number")}", icon: .Some(I_MESSAGE_SQUARE) }, 0, 1) { u.acts.push(.Shut); u.go("ticket", r.o("ticket_id")) }
+            u.title("Was the reply right?")
+            u.fill("rv.v", id, r.o("verdict"))
+            u.fill("rv.fix", id, r.o("fix_note"))
+            let v: str = u.get("rv.v").to_owned()
+            let names: [str; 3] = ["good", "wrong", "harmful"]
+            let words: [str; 3] = ["Good", "Wrong", "Harmful"]
+            let hints: [str; 3] = ["Nothing to change.", "It misled the player or didn't help.", "It could cost them something, or it was unsafe."]
+            for i in 0..3u64 { if u.choice(key_s("rv.v", names[i]), words[i], hints[i], v == names[i], i, 3) { u.set("rv.v", names[i]) } }
+            if v == "wrong" || v == "harmful" { u.gap(10.0); u.field("rv.fix", "What it should have said (optional)", "", 0) }
+            if u.finish("Save", FILLED, !v.is_empty(), d.sent("rv:$id")) {
+                let f: str = u.typed("rv.fix")
+                u.ask("rv:$id", "PUT", "/reviews/$id", obj(["verdict", quote(v), "fix_note", if f.is_empty() || v == "good" { "null" } else { quote(f) }]), "Saved", "shut", "/reviews")
+            }
+            return
+        }
+    }
+    u.sheet_title("This one is gone", "")
+}
+
+// ── support settings ────────────────────────────────────────────────────────────────────────
+
+const AGENT: str = "/agent/settings"
+
+priv fn mode_icon(m: str) -> u32 { match m { "send" => I_SEND, "draft" => I_SPARKLES, "shadow" => I_EYE_OFF, _ => I_BAN } }
+priv fn mode_tone(m: str) -> u8 { match m { "send" => GOOD, "draft" => INFO, "shadow" => FROST, _ => PLAIN } }
+
+pub fn page_settings(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    u.bar("Support settings", "", 0.0)
+    u.begin(p.key)
+    if u.waits(d, AGENT, 60.0, 1, 78.0) {
+        let a: view J = d.doc(AGENT)
+        let m: str = if a.b("enabled") { a.o("mode") } else { "off" }
+        if u.banner(key("se.on"), if m == "off" { "Frost is off" } else { "Frost is in ${mode_label(m)} mode" }, mode_hint(m), mode_icon(m), mode_tone(m), if m != "off" && d.can(P_MANAGE) { "Stop" } else { "" }, d.sent("agent")) { u.sheet("stop frost", "") }
+    }
+    u.title("Frost")
+    let names: [str; 8] = ["agent", "limits", "health", "projects", "knowledge", "notes", "server", "history"]
+    let words: [str; 8] = ["Where it answers", "Limits and safety", "How it's doing", "Projects", "Knowledge", "Release notes", "Discord", "History"]
+    let subs: [str; 8] = ["Its mode, per category and per project", "Replies, tokens, pacing and blocked topics", "Turns, spending and quality today", "Maintainers, repositories and releases", "Articles, their age, and questions without one", "What came with each version", "Channels, roles and the pointer", "Who changed what, and why"]
+    let icons: [u32; 8] = [I_BOT, I_SHIELD_CHECK, I_ACTIVITY, I_FOLDER, I_GRADUATION_CAP, I_ROCKET, I_DISCORD, I_HISTORY]
+    for i in 0..3u64 { if u.row(key_s("se", names[i]), Row { title: words[i].clone(), sub: subs[i].clone(), icon: .Some(icons[i]), tone: FROST }, i, 3) { u.go("set ${names[i]}", "") } }
+    u.title("Everything else")
+    for i in 3..8u64 { if u.row(key_s("se", names[i]), Row { title: words[i].clone(), sub: subs[i].clone(), icon: .Some(icons[i]) }, i - 3, 5) { u.go("set ${names[i]}", "") } }
+    u.end()
+}
+
+pub fn sheet_stop_frost(mut u: Ui, d: Data) needs { Canvas } {
+    u.sheet_title("Stop Frost?", "It stops answering everywhere right away. Tickets it has stay with it until somebody takes them.")
+    u.field("se.why", "Why (optional)", "Kept in the history", 1)
+    if u.finish("Stop Frost", DANGER, true, d.sent("agent")) { u.agent_change("{\"mode\":\"off\"}", "Frost is off", "shut"); u.set("se.why", "") }
+}
+
+/// Changes the agent's settings, with the reason that was typed.
+priv fn Ui.agent_change(mut u: Ui, body: str, note: str, then: str) {
+    let why_: str = u.typed("se.why")
+    u.ask("agent", "PUT", "$AGENT${if why_.is_empty() { "" } else { "?reason=${enc(why_)}" }}", body, note, then, "/agent /settings")
+}
+
+pub fn page_set_agent(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    u.bar("Where Frost answers", "", 0.0)
+    u.begin(p.key)
+    if u.waits(d, AGENT, 60.0, 8, 54.0) {
+        let a: view J = d.doc(AGENT)
+        let edits: bool = d.can(P_MANAGE)
+        let m: str = a.o("mode")
+        if !a.b("enabled") { let _ = u.banner(key("sa.off"), "Frost isn't set up on this server", "The modes below count once it is.", I_BAN, NOTE, "", false) }
+        u.title("Everywhere")
+        for i in 0..4u64 { if u.choice(key_s("sa.m", MODES[i]), mode_label(MODES[i]), mode_hint(MODES[i]), m == MODES[i], i, 4) { if edits && m != MODES[i] { u.set("se.to", MODES[i]); u.sheet("frost mode", "") } } }
+        u.gap(8.0)
+        u.para("The stricter one counts: a category in Send stays quiet while everything is Off.", 12.5, REG, LEFT, u.look.dim)
+        u.title("By category")
+        for i in 0..CATEGORIES.len() {
+            let c: str = CATEGORIES[i].clone()
+            let own: str = a.o("category_modes.$c")
+            if u.row(key_s("sa.c", c), Row { title: category_label(c), trail: if own.is_empty() { "Like everywhere" } else { mode_label(own) }, icon: .Some(mode_icon(if own.is_empty() { m.clone() } else { own.clone() })), tone: if own.is_empty() { PLAIN } else { mode_tone(own) }, arrow: edits }, i, CATEGORIES.len()) { if edits { u.set("se.to", own); u.sheet("frost mode", "category $c") } }
+        }
+        u.need("/projects", 600.0)
+        let ps: view Vec<J> = d.doc("/projects").items()
+        let n: u64 = 0
+        for q in ps { if !q.b("archived") { n += 1 } }
+        if n > 0 { u.title("By project") }
+        let i: u64 = 0
+        for q in ps {
+            if q.b("archived") { continue }
+            let own: str = a.o("project_modes.${q.s("id")}")
+            if u.row(key_s("sa.p", q.o("id")), Row { title: q.o("name"), trail: if own.is_empty() { "Like everywhere" } else { mode_label(own) }, icon: .Some(mode_icon(if own.is_empty() { m.clone() } else { own.clone() })), tone: if own.is_empty() { PLAIN } else { mode_tone(own) }, arrow: edits }, i, n) { if edits { u.set("se.to", own); u.sheet("frost mode", "project ${q.s("id")}") } }
+            i += 1
+        }
+    }
+    u.end()
+}
+
+/// `what`: nothing, `category crash` or `project <id>`.
+pub fn sheet_frost_mode(mut u: Ui, d: Data, what: str) needs { Canvas } {
+    let (kind, id) = if what.is_empty() { ("", "") } else { let i: u64 = if what.starts_with("category") { 8 } else { 7 }; (what[..i].clone(), what[i + 1..].clone()) }
+    u.sheet_title(match kind { "category" => category_label(id), "project" => d.project(id), _ => "Everywhere" }, "What Frost does with these tickets.")
+    let at: str = u.get("se.to").to_owned()
+    let more: u64 = if kind.is_empty() { 0 } else { 1 }
+    if more == 1 { if u.choice(key("fm.none"), "Like everywhere", "", at.is_empty(), 0, 5) { u.set("se.to", "") } }
+    for i in 0..4u64 { if u.choice(key_s("fm", MODES[i]), mode_label(MODES[i]), mode_hint(MODES[i]), at == MODES[i], i + more, 4 + more) { u.set("se.to", MODES[i]) } }
+    if at == "send" && !d.can(P_ADMIN) { u.gap(8.0); u.para("Only administrators can turn on Send.", 12.5, REG, LEFT, u.look.on_note) }
+    u.gap(10.0)
+    u.field("se.why", "Why (optional)", "Kept in the history", 1)
+    let has: str = match kind { "category" => d.doc(AGENT).o("category_modes.$id"), "project" => d.doc(AGENT).o("project_modes.$id"), _ => d.doc(AGENT).o("mode") }
+    if u.finish("Save", FILLED, at != has, d.sent("agent")) {
+        let v: str = if at.is_empty() { "null" } else { quote(at) }
+        u.agent_change(if kind.is_empty() { obj(["mode", v]) } else { obj([if kind == "category" { "category_modes" } else { "project_modes" }, obj([id, v])]) }, "Saved", "shut")
+        u.set("se.why", "")
+    }
+}
+
+const LIMITS: [str; 18] = ["caps.replies_per_ticket", "caps.ownership_days", "caps.turns_per_contact_per_day", "caps.turns_per_hour", "caps.linked_first_percent", "queue_max_per_contact", "pause_minutes", "link_approval_timeout_minutes", "watchdog_minutes", "error_trip", "budgets.turn_tokens", "budgets.ticket_tokens", "budgets.turn_log_bytes", "budgets.ticket_log_bytes", "pacing.opus_off_percent", "pacing.new_tickets_off_percent", "pacing.hard_stop_percent", "screening.cutoff_flags"]
+const LIMIT_WORDS: [str; 18] = ["Replies per ticket", "Days it keeps a ticket", "Turns per player and day", "Turns per hour", "Percent kept for linked players", "Waiting messages per player", "Minutes a pause lasts", "Minutes to approve a link", "Minutes until a stuck turn ends", "Errors in a row until it stops", "Tokens per turn", "Tokens per ticket", "Log bytes per turn", "Log bytes per ticket", "Percent of the budget: smaller model", "Percent of the budget: no new tickets", "Percent of the budget: full stop", "Flags until a player is cut off"]
+const GROUPS: [str; 4] = ["How much it does", "How long things take", "Budgets", "Pacing and cut-offs"]
+const GROUP_AT: [u64; 5] = [0, 6, 10, 14, 18]
+
+pub fn page_set_limits(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    u.bar("Limits and safety", "", 0.0)
+    u.begin(p.key)
+    if u.waits(d, AGENT, 60.0, 8, 60.0) {
+        let a: view J = d.doc(AGENT)
+        let edits: bool = d.can(P_ADMIN)
+        if !edits { let _ = u.banner(key("sl.no"), "", "Only administrators can change these.", I_LOCK, INFO, "", false) }
+        for g in 0..4u64 {
+            let n: u64 = 0
+            for i in GROUP_AT[g]..GROUP_AT[g + 1] { if a.has(LIMITS[i]) { n += 1 } }
+            if n == 0 { continue }
+            u.title(GROUPS[g])
+            let at: u64 = 0
+            for i in GROUP_AT[g]..GROUP_AT[g + 1] {
+                if !a.has(LIMITS[i]) { continue }
+                if u.row(key_s("sl", LIMITS[i]), Row { title: LIMIT_WORDS[i].clone(), trail: grouped(a.o(LIMITS[i])), arrow: edits }, at, n) { if edits { u.set("sl.v", a.o(LIMITS[i])); u.sheet("limit", "$i") } }
+                at += 1
+            }
+        }
+        let lists: [str; 5] = ["human_only_keywords", "link_allowlist", "shared_hosts", "money_patterns", "secret_patterns"]
+        let words: [str; 5] = ["Words that always reach a person", "Links it may send", "Hosts anyone can post on", "What counts as money", "What counts as a secret"]
+        for i in 0..5u64 {
+            let s: str = a.join(lists[i], "\n")
+            if s.is_empty() { continue }
+            u.title(words[i])
+            let b: u64 = u.lay(key(s), s, u.wide - 32.0, 13.0, if i > 2 { MONO_ } else { REG }, false)
+            let h: f32 = u.blocks[b].h + 26.0
+            if u.sees(u.y, h) { Canvas.rect(u.x, u.y, u.wide, h, 20.0, u.look.card); u.block(b, u.x + 16.0, u.y + 13.0, LEFT, u.look.ink) }
+            u.gap(h)
+        }
+    }
+    u.end()
+}
+pub fn sheet_limit(mut u: Ui, d: Data, which: str) needs { Canvas } {
+    let i: u64 = std.num.min(17, number(which).to_u64())
+    let was: str = d.doc(AGENT).o(LIMITS[i])
+    u.sheet_title(LIMIT_WORDS[i], "Now ${grouped(was)}")
+    u.field("sl.v", "", was, 2)
+    u.gap(8.0)
+    u.field("se.why", "Why (optional)", "Kept in the history", 1)
+    let to: str = u.typed("sl.v")
+    if u.finish("Save", FILLED, !to.is_empty() && to != was && number(to) >= 0.0, d.sent("agent")) {
+        let v: str = "${number(to).to_i64()}"
+        let k: str = LIMITS[i].clone()
+        let at: u64 = 0
+        for j in 0..k.len() { if k.byte(j) == 46 { at = j } }
+        let outer: str = LIMITS[i][..at]
+        let inner: str = LIMITS[i][if at == 0 { 0 } else { at + 1 }..]
+        let one: str = obj([inner.clone(), v])
+        u.agent_change(if at == 0 { one } else { obj([outer.clone(), one]) }, "Saved", "shut")
+        u.set("se.why", "")
+    }
+}
+
+priv fn share(v: J, k: str) -> str { if v.has(k) { "${std.f64.round(v.f(k) * 1000.0) / 10.0} %" } else { "No data" } }
+
+pub fn page_set_health(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    u.bar("How Frost is doing", "", 0.0)
+    u.begin(p.key)
+    if u.waits(d, "/agent/status", 30.0, 4, 78.0) {
+        let s: view J = d.doc("/agent/status")
+        let left: f64 = if s.f("budget_today_usd") > 0.0 { s.f("spend_today_usd") / s.f("budget_today_usd") } else { 0.0 }
+        u.title("Today")
+        u.facts("sh.a", ["Spent", "Turns this hour", "Its tickets", "Waiting for staff", "Hit the reply limit"], ["${money(s.f("spend_today_usd"))} of ${money(s.f("budget_today_usd"))} (${std.f64.round(left * 100.0).to_i64()} %)", s.o("turns_this_hour"), s.o("tickets_owned"), s.o("waiting_on_support"), "${s.n("at_reply_cap_this_week")} this week"])
+        if s.n("pacing_step") > 0 { u.gap(8.0); let _ = u.banner(key("sh.pace"), "Slowed down", "Pacing step ${s.n("pacing_step")}: today's budget is running out.", I_CLOCK, NOTE, "", false) }
+        let q: view J = s.sub("quality")
+        if s.has("quality") && !q.keys.is_empty() {
+            u.title("Replies people didn't like")
+            let (names, values) = (Vec.new<str>(), Vec.new<str>())
+            for i in 0..q.keys.len() { names.push(category_label(q.keys[i])); values.push(if q.kids[i].kind == OBJ { "${share(q.kids[i], "thumbs_down")} thumbs down, ${share(q.kids[i], "flags")} flagged, ${share(q.kids[i], "reopens")} reopened" } else { "Nothing yet" }) }
+            u.facts("sh.q", names, values)
+        }
+        let ks: view Vec<J> = s.l("key_pool")
+        if !ks.is_empty() {
+            u.title("Plans")
+            for i in 0..ks.len() { let _ = u.row(key_n("sh.k", i), Row { title: ks[i].o("organization"), sub: if iso(ks[i].o("empty_until")) > u.now { "Empty for another ${until(iso(ks[i].o("empty_until")), u.now)}" } else { "Has credits" }, icon: .Some(I_KEY_ROUND), tone: if iso(ks[i].o("empty_until")) > u.now { NOTE } else { GOOD }, arrow: false }, i, ks.len()) }
+        }
+    }
+    u.end()
+}
+
+pub fn page_set_projects(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    u.bar("Projects", "", 0.0)
+    u.begin(p.key)
+    if u.waits(d, "/projects", 300.0, 6, 62.0) {
+        let all: view Vec<J> = d.doc("/projects").items()
+        for i in 0..all.len() {
+            let x: view J = all[i]
+            if u.row(key_s("sp", x.o("id")), Row { title: x.o("name"), sub: "${if x.has("last_release") { "${x.s("last_release")} · " } else { "" }}${if x.has("github_repo") { x.o("github_repo") } else { "No repository" }}${if x.n("release_check_failures") > 0 { " · Release check fails" } else { "" }}", icon: .Some(I_FOLDER), tone: if x.b("archived") { PLAIN } else if x.n("release_check_failures") > 0 { BAD } else { INFO } }, i, all.len()) { u.sheet("project", x.o("id")) }
+        }
+        if all.is_empty() { u.nothing(I_FOLDER, "No projects", "", INFO) }
+    }
+    u.end()
+}
+pub fn sheet_project(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    for x in d.doc("/projects").items() {
+        if x.s("id") != id { continue }
+        u.sheet_title(x.o("name"), if x.b("archived") { "Archived" } else { "" })
+        let (names, values) = (Vec.new<str>(), Vec.new<str>())
+        let ks: [str; 6] = ["github_repo", "last_release", "release_ref", "maintainer_names", "mod_ids", "keywords"]
+        let ws: [str; 6] = ["Repository", "Last release", "Releases from", "Maintainers", "Mods", "Words"]
+        for i in 0..6u64 { let s: str = if i > 2 { x.join(ks[i], ", ") } else { x.o(ks[i]) }; if i == 2 && !s.is_empty() { s = "$s (${plain(x.o("release_source"))})" }; if !s.is_empty() { names.push(ws[i].clone()); values.push(move s) } }
+        names.push("Open issues"); values.push("${x.n("open_issues")}")
+        if x.has("daily_cap") { names.push("Filed today"); values.push("${x.n("filed_today")} of ${x.n("daily_cap")}") }
+        if x.n("release_check_failures") > 0 { names.push("Release check"); values.push("Failed ${count(x.n("release_check_failures"), "time", "times")} in a row") }
+        u.facts("sp.f", names, values)
+        if x.has("github_repo") { u.gap(8.0); if u.row(key("sp.gh"), Row { title: "Open on GitHub", icon: .Some(I_EXTERNAL_LINK) }, 0, 1) { u.acts.push(.Open("https://github.com/${x.s("github_repo")}")) } }
+        return
+    }
+}
+
+pub fn page_set_knowledge(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    u.bar("Knowledge", "", 40.0)
+    if d.can(P_MANAGE) { if u.knob(key("kb.sync"), I_REFRESH_CW, u.w - 34.0, u.top + 30.0, 20.0, 20.0, 0, u.look.ink) { u.ask("kb.sync", "POST", "/kb/sync", "", "Articles are being read again", "", "/kb") } }
+    u.column()
+    u.y = u.from
+    let tab: str = u.pick("kb.tab", "gaps")
+    if u.chips("kb.tab", ["gaps", "old", "all"], ["Missing answers", "Needs a check", "All articles"], tab) is .Some(x) { u.set("kb.tab", x) }
+    if tab == "all" { u.gap(8.0); u.search("kb.q", "Find an article"); u.gap(2.0) }
+    u.from = u.y + 8.0
+    u.begin(p.key)
+    if tab == "gaps" {
+        let path: str = "/agent/kb-gaps"
+        if u.waits(d, path, 300.0, 5, 62.0) {
+            let v: view J = d.doc(path)
+            let gaps: view Vec<J> = if v.kind == OBJ && v.has("topics") { v.l("topics") } else { v.items() }
+            for g in gaps {
+                if !g.has("topic") && !g.has("question") { continue }
+                if u.heading(key_s("kb.g", g.o("topic")), if g.has("topic") { "${g.s("topic")}${if g.n("count") > 0 { " (${g.n("count")})" } else { "" }}" } else { "Other" }, "") { }
+                if g.has("question") { let _ = u.ask_row(g, 0, 1); continue }
+                let qs: view Vec<J> = g.l("questions")
+                let n: u64 = std.num.min(qs.len(), 6)
+                for i in 0..n { u.ask_row(qs[i], i, n) }
+            }
+            if gaps.is_empty() { u.nothing(I_GRADUATION_CAP, "No missing answers", "Questions Frost found no article for show up here.", GOOD) }
+        }
+    } else if u.waits(d, "/kb/articles", 300.0, 7, 62.0) {
+        let all: view Vec<J> = d.doc("/kb/articles").l("articles")
+        let q: str = u.typed("kb.q").lower()
+        let shown: Vec<u64> = []
+        for i in 0..all.len() { if if tab == "old" { !all[i].b("fresh") } else { q.is_empty() || all[i].s("title").lower().contains(q) } { shown.push(i) } }
+        let n: u64 = std.num.min(shown.len(), 120)
+        for i in 0..n {
+            let x: view J = all[shown[i]]
+            let when: f64 = std.num.max(iso(x.o("confirmed_at")), iso(x.o("last_commit_at")))
+            if u.row(key_s("kb", x.o("id")), Row { title: x.o("title"), sub: "${if x.has("category") { "${category_label(x.o("category"))} · " } else { "" }}${if x.b("fresh") { "Checked ${ago(when, u.now)}" } else { "Last checked ${ago(when, u.now)}" }}", icon: .Some(I_FILE_TEXT), tone: if x.b("fresh") { GOOD } else { NOTE }, busy: d.sent("kb:${x.s("id")}") }, i, n) { u.sheet("article", x.o("id")) }
+        }
+        if n == 0 { u.nothing(I_CIRCLE_CHECK, if tab == "old" { "Every article was checked" } else { "No articles" }, "", GOOD) }
+    }
+    u.end()
+}
+priv fn Ui.ask_row(mut u: Ui, q: J, i: u64, n: u64) needs { Canvas } {
+    if u.row(key_s("kb.q", "${q.s("ticket_id")}${q.s("question")}"), Row { title: plain_text(q.o("question")), sub: "${if q.n("number") > 0 { "#${q.n("number")} · " } else { "" }}${ago(iso(q.o("created_at")), u.now)}", arrow: q.has("ticket_id") }, i, n) { if q.has("ticket_id") { u.go("ticket", q.o("ticket_id")) } }
+}
+pub fn sheet_article(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    for x in d.doc("/kb/articles").l("articles") {
+        if x.s("id") != id { continue }
+        u.sheet_title(x.o("title"), x.o("path"))
+        if x.has("url") { if u.row(key("ar.open"), Row { title: "Read it", icon: .Some(I_EXTERNAL_LINK) }, 0, 1) { u.acts.push(.Open(x.o("url"))) } }
+        if d.can(P_MANAGE) {
+            u.gap(8.0)
+            u.para("Frost trusts an article more when somebody checked lately that it's still right.", 13.0, REG, LEFT, u.look.dim)
+            if u.finish("It's still right", FILLED, true, d.sent("kb:$id")) { u.ask("kb:$id", "POST", "/kb/articles/$id/confirm", "", "Checked", "shut", "/kb") }
+        }
+        return
+    }
+}
+
+pub fn page_set_notes(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    let l: Look = u.look
+    u.bar("Release notes", "", 0.0)
+    u.need("/projects", 600.0)
+    u.begin(p.key)
+    if u.waits(d, "/release-notes", 300.0, 4, 90.0) {
+        let all: view Vec<J> = d.doc("/release-notes").items()
+        let n: u64 = std.num.min(all.len(), 40)
+        for i in 0..n {
+            let x: view J = all[i]
+            let id: str = "rn:${x.s("id")}"
+            if u.row(key(id), Row { title: "${d.project(x.o("project_id"))} ${x.s("version")}", sub: day_text(iso(x.o("released_at"))), icon: .Some(I_ROCKET), arrow: false, lit: u.on(id) }, 0, 1) { u.flip(id) }
+            if u.on(id) {
+                let s: str = if x.has("body") { x.o("body") } else { "No notes for this one." }
+                let b: u64 = u.lay(key(s), s, u.wide - 24.0, 14.0, REG, true)
+                u.gap(10.0)
+                if u.sees(u.y, u.blocks[b].h) { u.block(b, u.x + 12.0, u.y, LEFT, l.ink) }
+                u.gap(u.blocks[b].h + 8.0)
+            }
+            u.gap(6.0)
+        }
+        if n == 0 { u.nothing(I_ROCKET, "No release notes", "", INFO) }
+    }
+    u.end()
+}
+
+pub fn page_set_server(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    u.bar("Discord", "Changed on the dashboard", 0.0)
+    u.begin(p.key)
+    if u.waits(d, "/pointer/settings", 300.0, 3, 70.0) {
+        let s: view J = d.doc("/pointer/settings")
+        u.need("/discord/server", 600.0)
+        let v: view J = d.doc("/discord/server")
+        let (ch, sk, st) = ("", "", "")
+        for c in s.l("channels") { let n: str = c.o("id"); for q in v.l("channels") { if q.s("id") == c.s("id") { n = "${if c.s("kind") == "category" { "" } else { "#" }}${q.s("name")}" } }; if !ch.is_empty() { ch.push(", ") }; ch.push(n) }
+        for r in v.l("roles") { if s.holds("skip_roles", r.s("id")) { if !sk.is_empty() { sk.push(", ") }; sk.push(r.s("name")) }; if s.holds("staff_roles", r.s("id")) { if !st.is_empty() { st.push(", ") }; st.push(r.s("name")) } }
+        u.title("The pointer")
+        u.para("Answers questions in public channels with a link to support.", 13.0, REG, LEFT, u.look.dim)
+        u.gap(8.0)
+        u.facts("sv.p", ["Mode", "Channels", "Skips", "Staff", "Again after"], [mode_label(s.o("mode")), if ch.is_empty() { "None" } else { ch }, if sk.is_empty() { "Nobody" } else { sk }, if st.is_empty() { "None" } else { st }, count(s.n("cooldown_hours"), "hour", "hours")])
+    }
+    if u.waits(d, "/panel", 300.0, 1, 90.0) {
+        let s: view J = d.doc("/panel")
+        let x: view J = if s.has("panel") { s.sub("panel") } else { s }
+        u.title("The panel")
+        let (names, values) = (["Title"], [x.o("title")])
+        u.facts("sv.t", [names[0].clone()], [if values[0].is_empty() { "Not posted" } else { values[0].clone() }])
+        for f in x.l("fields") { u.gap(8.0); u.facts(f.o("name"), [f.o("name")], [f.o("value")]) }
+    }
+    u.end()
+}
+
+/// A setting's value in a few words.
+priv fn value_text(v: J) -> str {
+    match v.kind {
+        NIL => "nothing", FLAG => if v.text == "true" { "on" } else { "off" }, STR => plain(v.text), NUM => v.text.clone(),
+        LIST => { let s: str = ""; for i in 0..std.num.min(8, v.kids.len()) { if i > 0 { s.push(", ") }; s.push(value_text(v.kids[i])) }; if s.is_empty() { "nothing" } else { s } },
+        _ => { let s: str = ""; for i in 0..std.num.min(8, v.keys.len()) { if i > 0 { s.push(", ") }; s.push("${plain(v.keys[i])} ${value_text(v.kids[i])}") }; if s.is_empty() { "nothing" } else { s } },
+    }
+}
+pub fn page_set_history(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    u.bar("History", "", 0.0)
+    u.begin(p.key)
+    if u.waits(d, "/settings/history", 60.0, 7, 78.0) {
+        let pages: Vec<str> = u.paged(d, "/settings/history")
+        let n: u64 = 0
+        for q in pages { n += d.doc(q).items().len() }
+        let i: u64 = 0
+        for q in pages {
+            for h in d.doc(q).items() {
+                let k: str = h.o("key")
+                if k.starts_with("support.") { k = k[8..].clone() }
+                if k.starts_with("support_agent.") { k = "frost.${k[14..]}" }
+                let who: str = if h.has("actor_name") { h.o("actor_name") } else { "The system" }
+                let why_: str = h.o("data.reason")
+                if u.row(key_s("hi", h.o("id")), Row { title: capital(plain(k.replace(".", ", "))), sub: "${if h.has("before") { value_text(h.sub("before")) } else { "nothing" }} to ${if h.has("after") { value_text(h.sub("after")) } else { "nothing" }}${if why_.is_empty() { "" } else { "\n${plain(why_)}" }}\n$who, ${ago(iso(h.o("created_at")), u.now)}", arrow: false, full: true }, i, n) { }
+                i += 1
+            }
+        }
+        if n == 0 { u.nothing(I_HISTORY, "No changes yet", "", INFO) } else { u.show_more(d, pages) }
+    }
+    u.end()
+}
+
+// ── macros ──────────────────────────────────────────────────────────────────────────────────
+
+priv fn resolution_word(m: J) -> str { if m.has("actions.resolution") { "Resolves as ${small(resolution_label(m.o("actions.resolution")))}" } else { "" } }
+
+pub fn page_macros(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    u.bar("Macros", "", 40.0)
+    if d.can(P_MANAGE) { if u.knob(key("ma.add"), I_PLUS, u.w - 34.0, u.top + 30.0, 20.0, 22.0, 0, u.look.ink) { u.forget("ma.f."); u.forget("was:ma.f."); u.go("macro", "") } }
+    u.column()
+    u.y = u.from
+    u.search("ma.q", "Find a macro")
+    u.gap(8.0)
+    let tab: str = u.pick("ma.tab", "all")
+    if u.chips("ma.tab", ["all", "stale", "triage"], ["All", "Needs a check", "Triage"], tab) is .Some(x) { u.set("ma.tab", x) }
+    u.from = u.y + 8.0
+    u.begin(p.key)
+    if u.waits(d, "/macros", 120.0, 7, 78.0) {
+        let q: str = u.typed("ma.q").lower()
+        let all: view Vec<J> = d.doc("/macros").items()
+        let shown: Vec<u64> = []
+        for i in 0..all.len() {
+            let m: view J = all[i]
+            if (q.is_empty() || m.s("name").lower().contains(q) || m.s("body").lower().contains(q)) && match tab { "stale" => m.b("stale"), "triage" => m.b("triage"), _ => true } { shown.push(i) }
+        }
+        for i in 0..shown.len() {
+            let m: view J = all[shown[i]]
+            let r: str = resolution_word(m)
+            if u.row(key_s("ma", m.o("id")), Row { title: m.o("name"), sub: "${plain_text(m.o("body"))}\n${count(m.n("uses"), "use", "uses")}${if r.is_empty() { "" } else { " · $r" }}${if m.b("stale") { " · Needs a check" } else { "" }}", icon: .Some(I_ZAP), tone: if m.b("stale") { NOTE } else { INFO } }, i, shown.len()) { u.go("macro", m.o("id")) }
+        }
+        if shown.is_empty() { u.nothing(I_ZAP, "No macros here", if q.is_empty() { "Prepared replies show up here." } else { "Nothing matches \"$q\"." }, INFO) }
+    }
+    u.end()
+}
+
+priv fn Ui.resolution_tags(mut u: Ui, name: str) needs { Canvas } {
+    let at: str = u.get(name).to_owned()
+    let names: Vec<str> = [""]
+    let words: Vec<str> = ["Nothing"]
+    let on: Vec<bool> = [at.is_empty()]
+    for r in RESOLUTIONS { names.push(r.clone()); words.push(resolution_label(r)); on.push(at == r) }
+    if u.tags(name, names.view_of(), words.view_of(), on.view_of()) is .Some(x) { u.set(name, x) }
+}
+priv fn Ui.request_tags(mut u: Ui, name: str) needs { Canvas } {
+    let at: str = u.get(name).to_owned()
+    let (names, words, on) = (Vec.new<str>(), Vec.new<str>(), Vec.new<bool>())
+    for r in REQUESTS { names.push(r.clone()); words.push(request_label(r)); on.push(in_list(at, r)) }
+    if u.tags(name, names.view_of(), words.view_of(), on.view_of()) is .Some(x) { u.set(name, flip_in(at, x)) }
+}
+/// What `actions` or `set` held, with this form's changes. Nothing chosen takes the entry out.
+priv fn changed(was: J, resolution: str, tags: Vec<str>, requests: str) -> J {
+    let to: J = json_obj()
+    if was.kind == OBJ { for i in 0..was.keys.len() { if was.keys[i] != "resolution" && was.keys[i] != "tags" && was.keys[i] != "requests" && was.kids[i].kind != NIL { to.set(was.keys[i], was.kids[i].twin()) } } }
+    if !resolution.is_empty() { to.set("resolution", json_say(resolution)) }
+    if !tags.is_empty() { to.set("tags", parsed(quotes(tags))) }
+    if !texts(requests).is_empty() { to.set("requests", parsed(requests)) }
+    to
+}
+priv fn list_text(v: J, k: str) -> str { let out: Vec<str> = []; for x in v.l(k) { out.push(x.text.clone()) }; quotes(out) }
+
+pub fn page_macro(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    let id: str = p.id.clone()
+    let new: bool = id.is_empty()
+    let edits: bool = d.can(P_MANAGE)
+    u.bar(if new { "New macro" } else { "Macro" }, "", 40.0)
+    if !new && edits { if u.knob(key("ma.drop"), I_TRASH_2, u.w - 34.0, u.top + 30.0, 20.0, 20.0, 0, u.look.ink) { u.sheet("macro drop", id) } }
+    u.begin(p.key)
+    if !new && !u.waits(d, "/macros", 600.0, 4, 70.0) { u.end(); return }
+    let at: u64 = 0
+    let all: view Vec<J> = d.doc("/macros").items()
+    let there: bool = false
+    for i in 0..all.len() { if all[i].s("id") == id { at = i; there = true } }
+    if !new && !there { u.nothing(I_ZAP, "This macro is gone", "", PLAIN); u.end(); return }
+    let m: view J = if there { all[at] } else { d.none }
+    if there {
+        u.fill("ma.f.name", id, m.o("name")); u.fill("ma.f.body", id, m.o("body")); u.fill("ma.f.cat", id, m.o("category")); u.fill("ma.f.res", id, m.o("actions.resolution"))
+        u.fill("ma.f.tags", id, m.join("actions.tags", ", ")); u.fill("ma.f.req", id, list_text(m, "actions.requests")); u.fill("ma.f.url", id, m.o("kb_url")); u.fill("ma.f.triage", id, if m.b("triage") { "1" } else { "" })
+        if m.b("stale") { if u.banner(key("ma.old"), "Is this still right?", "Nobody checked it for a while.", I_CLOCK, NOTE, if edits { "Yes" } else { "" }, d.sent("macro:$id")) { u.ask("macro:$id", "PUT", "/macros/$id", "{\"reviewed\":true}", "Checked", "", "/macros") }; u.gap(8.0) }
+    }
+    u.field("ma.f.name", "Name", "Ask for the log", 1); u.gap(8.0)
+    u.field("ma.f.body", "Reply", "Hey {{player}}, could you send your latest.log?", 0)
+    u.gap(6.0)
+    u.para("{{player}} and {{ticket}} are filled in. Text between {{os}} and {{/os}} can differ: {{windows}} .. {{macos}} .. {{linux}} ..", 12.5, REG, LEFT, u.look.dim)
+    u.title("Category")
+    let (names, words, on) = (Vec.new<str>(), Vec.new<str>(), Vec.new<bool>())
+    let cat: str = u.get("ma.f.cat").to_owned()
+    for c in CATEGORIES { names.push(c.clone()); words.push(category_label(c)); on.push(c == cat) }
+    if u.tags("ma.f.cat", names.view_of(), words.view_of(), on.view_of()) is .Some(x) { u.set("ma.f.cat", if x == cat { "" } else { x }) }
+    u.title("Resolves the ticket as")
+    u.resolution_tags("ma.f.res")
+    u.title("Asks for")
+    u.request_tags("ma.f.req")
+    u.gap(12.0)
+    u.field("ma.f.tags", "Adds tags, with commas between", "", 1); u.gap(8.0)
+    u.field("ma.f.url", "Article (optional)", "https://", 1); u.gap(8.0)
+    if u.switch(key("ma.tri"), "Triage", "Sending it doesn't claim the ticket.", .Some(I_REPLY), u.on("ma.f.triage"), false, 0, 1) { u.flip("ma.f.triage") }
+    let url: str = u.typed("ma.f.url")
+    if edits {
+        if u.save("macro", if new { "Create" } else { "Save" }, FILLED, !u.typed("ma.f.name").is_empty() && !u.typed("ma.f.body").is_empty() && (url.is_empty() || url.starts_with("https://")), d.sent("macro:$id")) {
+            let act: J = changed(m.sub("actions"), u.get("ma.f.res").to_owned(), cut_list(u.get("ma.f.tags"), ","), u.get("ma.f.req").to_owned())
+            u.ask("macro:$id", if new { "POST" } else { "PUT" }, if new { "/macros" } else { "/macros/$id" }, obj(["name", quote(u.typed("ma.f.name")), "body", quote(u.typed("ma.f.body")), "category", if cat.is_empty() { "null" } else { quote(cat) }, "actions", act.write(), "triage", if u.on("ma.f.triage") { "true" } else { "false" }, "kb_url", if url.is_empty() { "null" } else { quote(url) }]), "Saved", "back", "/macros")
+        }
+    } else { u.gap(10.0); u.para("You can read macros, but not change them.", 13.0, REG, LEFT, u.look.dim) }
+    u.end()
+}
+pub fn sheet_macro_drop(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    u.sheet_title("Delete this macro?", "Rules that send it stop working.")
+    if u.finish("Delete", DANGER, true, d.sent("macro:$id")) { u.ask("macro:$id", "DELETE", "/macros/$id", "", "Macro deleted", "back", "/macros /rules") }
+}
+
+// ── rules ───────────────────────────────────────────────────────────────────────────────────
+
+pub fn page_rules(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    u.bar("Rules", "", 40.0)
+    let edits: bool = d.can(P_RULES) || d.can(P_MANAGE)
+    if edits { if u.knob(key("ru.add"), I_PLUS, u.w - 34.0, u.top + 30.0, 20.0, 22.0, 0, u.look.ink) { u.forget("ru.f."); u.forget("was:ru.f."); u.set("ru.f.on", "1"); u.set("ru.f.first", "1"); u.go("rule", "") } }
+    u.begin(p.key)
+    if u.waits(d, "/rules", 120.0, 6, 78.0) {
+        u.need("/macros", 300.0)
+        let all: view Vec<J> = d.doc("/rules").items()
+        for i in 0..all.len() {
+            let r: view J = all[i]
+            let what: str = if r.s("mode") == "auto_reply" { "Replies by itself" } else { "Suggests" }
+            for m in d.doc("/macros").items() { if m.s("id") == r.s("macro_id") { what.push(": ${m.s("name")}") } }
+            if !r.has("macro_id") { what = "Sets fields" }
+            let use_: str = "${count(r.n("hits"), "match", "matches")}${if r.has("macro_id") && r.n("hits") > 0 { ", ${std.f64.round(100.0 * r.f("accepted") / r.f("hits")).to_i64()} % used" } else { "" }}"
+            if u.row(key_s("ru", r.o("id")), Row { title: r.o("name"), sub: "${if r.b("enabled") { "" } else { "Off · " }}$what\n$use_${if r.b("low_accept_rate") { ", seldom right" } else { "" }}", icon: .Some(I_LIST_CHECKS), tone: if !r.b("enabled") { PLAIN } else if r.b("low_accept_rate") { NOTE } else { GOOD } }, i, all.len()) { u.go("rule", r.o("id")) }
+        }
+        if all.is_empty() { u.nothing(I_LIST_CHECKS, "No rules yet", "A rule looks at new tickets and suggests a macro, or sets their fields.", INFO) }
+    }
+    u.end()
+}
+
+pub fn page_rule(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    let l: Look = u.look
+    let id: str = p.id.clone()
+    let new: bool = id.is_empty()
+    let edits: bool = d.can(P_RULES) || d.can(P_MANAGE)
+    u.bar(if new { "New rule" } else { "Rule" }, "", 40.0)
+    if !new && edits { if u.knob(key("ru.drop"), I_TRASH_2, u.w - 34.0, u.top + 30.0, 20.0, 20.0, 0, l.ink) { u.sheet("rule drop", id) } }
+    u.begin(p.key)
+    if !new && !u.waits(d, "/rules", 600.0, 4, 70.0) { u.end(); return }
+    let at: u64 = 0
+    let there: bool = false
+    let all: view Vec<J> = d.doc("/rules").items()
+    for i in 0..all.len() { if all[i].s("id") == id { at = i; there = true } }
+    if !new && !there { u.nothing(I_LIST_CHECKS, "This rule is gone", "", PLAIN); u.end(); return }
+    let r: view J = if there { all[at] } else { d.none }
+    if there {
+        u.fill("ru.f.name", id, r.o("name")); u.fill("ru.f.on", id, if r.b("enabled") { "1" } else { "" }); u.fill("ru.f.first", id, if r.b("match.first_message_only") { "1" } else { "" }); u.fill("ru.f.macro", id, r.o("macro_id"))
+        u.fill("ru.f.auto", id, if r.s("mode") == "auto_reply" { "1" } else { "" }); u.fill("ru.f.res", id, r.o("set.resolution")); u.fill("ru.f.tags", id, r.join("set.tags", ", ")); u.fill("ru.f.req", id, list_text(r, "set.requests")); u.fill("ru.f.high", id, if r.n("set.priority") > 0 { "1" } else { "" })
+        u.fill_match("ru.f.m.", id, r)
+    }
+    u.field("ru.f.name", "Name", "Cape questions", 1)
+    u.gap(8.0)
+    if u.switch(key("ru.on"), "Turned on", "", .Some(I_LIST_CHECKS), u.on("ru.f.on"), false, 0, 2) { u.flip("ru.f.on") }
+    if u.switch(key("ru.first"), "Only the first message", "Otherwise every message of the player counts.", .Some(I_MESSAGE_SQUARE), u.on("ru.f.first"), false, 1, 2) { u.flip("ru.f.first") }
+    u.title("Looks for")
+    u.para("Everything that's set has to fit. One word or one line of a list is enough.", 13.0, REG, LEFT, l.dim)
+    u.match_fields("ru.f.m.")
+    u.title("Macro")
+    u.need("/macros", 300.0)
+    let mid_: str = u.get("ru.f.macro").to_owned()
+    let name: str = ""
+    for m in d.doc("/macros").items() { if m.s("id") == mid_ { name = m.o("name") } }
+    if u.row(key("ru.macro"), Row { title: if mid_.is_empty() { "None" } else { name }, sub: "Tap to choose", icon: .Some(I_ZAP) }, 0, 1) { u.sheet("rule macro", "") }
+    if !mid_.is_empty() { u.gap(4.0); if u.switch(key("ru.auto"), "Send it without asking", "Otherwise it's suggested in the ticket.", .Some(I_SEND), u.on("ru.f.auto"), false, 0, 1) { u.flip("ru.f.auto") } }
+    u.title("Asks for")
+    u.request_tags("ru.f.req")
+    u.title("Sets")
+    if u.switch(key("ru.high"), "High priority", "", .Some(I_CHEVRONS_UP), u.on("ru.f.high"), false, 0, 1) { u.flip("ru.f.high") }
+    u.gap(8.0)
+    u.field("ru.f.tags", "Tags, with commas between", "", 1)
+    u.title("Resolves the ticket as")
+    u.resolution_tags("ru.f.res")
+
+    // What it would have done, from the backend.
+    let want: str = u.match_text("ru.f.m.", u.on("ru.f.first"), r)
+    let set: J = changed(r.sub("set"), u.get("ru.f.res").to_owned(), cut_list(u.get("ru.f.tags"), ","), u.get("ru.f.req").to_owned())
+    if u.on("ru.f.high") { set.set("priority", json_num(1)) } else if set.n("priority") > 0 { set.set("priority", json_nil()) }
+    if !set.has("priority") && set.at("priority").is_some() { set = without(set, "priority") }
+    let sets: str = if set.keys.is_empty() { "null" } else { set.write() }
+    u.gap(16.0)
+    if u.button(key("ru.test"), "Try it on the last 7 days", .Some(I_HISTORY), u.x, u.y, u.wide, 46.0, TONAL, d.sent("rule test")) { u.set("ru.of", want); u.ask("rule test", "POST", "/rules/test", obj(["match", want.clone(), "set", sets.clone(), "macro_id", if mid_.is_empty() { "null" } else { quote(mid_) }, "days", "7"]), "", "rule tested", "") }
+    u.gap(52.0)
+    let res: J = parsed(u.get("ru.result"))
+    if res.kind == OBJ && u.get("ru.of") == want {
+        let _ = u.banner(key("ru.res"), "${res.n("matched")} of ${count(res.n("checked"), "ticket", "tickets")} fit", "${if res.has("staff_sent") { "Staff sent this macro in ${res.n("staff_sent")} of them. " } else { "" }}${if res.b("timed_out") { "It took too long, so not every ticket was looked at." } else { "Nothing was sent." }}", I_CIRCLE_CHECK, if res.n("matched") > 0 { GOOD } else { NOTE }, "", false)
+        let ts: view Vec<J> = res.l("tickets")
+        let n: u64 = std.num.min(ts.len(), 10)
+        u.gap(4.0)
+        for i in 0..n { if u.row(key_s("ru.t", ts[i].o("id")), Row { title: title_of(ts[i]), sub: "#${ts[i].n("number")} · ${ago(iso(ts[i].o("created_at")), u.now)}" }, i, n) { u.go("ticket", ts[i].o("id")) } }
+    }
+    if edits {
+        let does: bool = !mid_.is_empty() || !set.keys.is_empty()
+        if !does { u.gap(8.0); u.para("Choose a macro or something to set first.", 12.5, REG, LEFT, l.dim) }
+        if u.save("rule", if new { "Create" } else { "Save" }, FILLED, !u.typed("ru.f.name").is_empty() && does, d.sent("rule:$id")) {
+            u.ask("rule:$id", if new { "POST" } else { "PUT" }, if new { "/rules" } else { "/rules/$id" }, obj(["name", quote(u.typed("ru.f.name")), "enabled", if u.on("ru.f.on") { "true" } else { "false" }, "match", want.clone(), "set", sets.clone(), "macro_id", if mid_.is_empty() { "null" } else { quote(mid_) }, "mode", if u.on("ru.f.auto") && !mid_.is_empty() { "\"auto_reply\"" } else { "\"suggest\"" }]), "Saved", "back", "/rules")
+        }
+    }
+    u.end()
+}
+priv fn without(v: J, k: str) -> J { let to: J = json_obj(); for i in 0..v.keys.len() { if v.keys[i] != k { to.set(v.keys[i], v.kids[i].twin()) } }; to }
+
+pub fn sheet_rule_macro(mut u: Ui, d: Data) needs { Canvas } {
+    u.sheet_title("Which macro?", "")
+    u.search("rm.q", "Find a macro")
+    u.gap(8.0)
+    let q: str = u.typed("rm.q").lower()
+    if u.row(key("rm.none"), Row { title: "None", icon: .Some(I_X), tone: PLAIN, arrow: false }, 0, 1) { u.set("ru.f.macro", ""); u.acts.push(.Shut) }
+    u.gap(4.0)
+    if !u.waits(d, "/macros", 300.0, 4, 62.0) { return }
+    let all: view Vec<J> = d.doc("/macros").items()
+    let shown: Vec<u64> = []
+    for i in 0..all.len() { if q.is_empty() || all[i].s("name").lower().contains(q) { shown.push(i) } }
+    for i in 0..shown.len() { let m: view J = all[shown[i]]; if u.row(key_s("rm", m.o("id")), Row { title: m.o("name"), sub: plain_text(m.o("body")), icon: .Some(I_ZAP), arrow: false }, i, shown.len()) { u.set("ru.f.macro", m.o("id")); u.acts.push(.Shut) } }
+}
+pub fn sheet_rule_drop(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    u.sheet_title("Delete this rule?", "Turning it off keeps its numbers.")
+    if u.finish("Delete", DANGER, true, d.sent("rule:$id")) { u.ask("rule:$id", "DELETE", "/rules/$id", "", "Rule deleted", "back", "/rules") }
+}
+
+// ── statistics ──────────────────────────────────────────────────────────────────────────────
+
+/// Seconds as `21 min` or `4 h 10 min`, or that there's nothing to say.
+priv fn time_word(v: J, k: str) -> str { if v.has(k) { if v.f(k) < 60.0 { "${std.f64.round(v.f(k)).to_i64()} s" } else { span(v.f(k), true) } } else { "No data" } }
+
+priv fn Ui.tiles(mut u: Ui, words: Vec<str>, values: Vec<str>, subs: Vec<str>) needs { Canvas } {
+    let l: Look = u.look
+    let w: f32 = (u.wide - 8.0) / 2.0
+    for i in 0..words.len() {
+        let x: f32 = u.x + (if i % 2 == 1 { w + 8.0 } else { 0.0 })
+        let y: f32 = u.y + (i / 2).to_f32() * 96.0
+        Canvas.rect(x, y, w, 88.0, 22.0, l.card)
+        let _ = u.line(words[i], x + 16.0, y + 21.0, w - 28.0, 12.5, MED, l.dim)
+        let _ = u.line(values[i], x + 16.0, y + 46.0, w - 28.0, 22.0, BOLD, l.ink)
+        if !subs[i].is_empty() { let _ = u.line(subs[i], x + 16.0, y + 69.0, w - 28.0, 12.0, REG, l.dim) }
+    }
+    u.y += ((words.len() + 1) / 2).to_f32() * 96.0 - 8.0
+}
+
+/// Bars from the left with their number at the end. The longest come first, and small ones are put together.
+priv fn Ui.bars(mut u: Ui, title: str, names: Vec<str>, values: Vec<f64>) needs { Canvas } {
+    let l: Look = u.look
+    let order: Vec<u64> = []
+    for i in 0..values.len() { if values[i] > 0.0 { order.push(i) } }
+    if order.is_empty() { return }
+    for i in 1..order.len() { let j: u64 = i; while j > 0 && values[order[j - 1]] < values[order[j]] { let t: u64 = order[j]; order[j] = order[j - 1]; order[j - 1] = t; j -= 1 } }
+    let total: f64 = 0.0
+    for v in values { total += v }
+    let most: u64 = 8
+    let n: u64 = std.num.min(order.len(), most)
+    let rest: f64 = 0.0
+    if order.len() > most { n = most - 1; for i in n..order.len() { rest += values[order[i]] } }
+    let rows: u64 = if rest > 0.0 { n + 1 } else { n }
+    u.title(title)
+    let h: f32 = rows.to_f32() * 38.0 + 18.0
+    let y0: f32 = u.y
+    u.y += h
+    if !u.sees(y0, h) { return }
+    Canvas.rect(u.x, y0, u.wide, h, 22.0, l.card)
+    let top: f64 = std.num.max(values[order[0]], rest)
+    let (x, w) = (u.x + 16.0, u.wide - 32.0)
+    for i in 0..rows {
+        let v: f64 = if i < n { values[order[i]] } else { rest }
+        let y: f32 = y0 + 12.0 + i.to_f32() * 38.0
+        let _ = u.line(if i < n { names[order[i]].clone() } else { "Other" }, x, y + 8.0, w - 110.0, 13.0, MED, l.ink)
+        u.mid("${v.to_i64()} · ${std.f64.round(100.0 * v / total).to_i64()} %", x + w, y + 8.0, 12.5, MED, RIGHT, l.dim)
+        let bw: f32 = std.num.max(4.0, (v / top).to_f32() * w)
+        Canvas.corners(x, y + 20.0, bw, 6.0, 0.0, 4.0, 4.0, 0.0, l.main)
+    }
+}
+
+pub fn page_stats(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    let l: Look = u.look
+    u.bar("Statistics", "", 0.0)
+    u.column()
+    u.y = u.from
+    let days: str = u.pick("sx.days", "30")
+    if u.chips("sx.days", ["7", "30", "90"], ["7 days", "30 days", "90 days"], days) is .Some(x) { u.set("sx.days", x) }
+    u.from = u.y + 8.0
+    u.begin(p.key)
+    // From the start of a day, so that the address stays the same.
+    let from: f64 = std.f64.floor(u.now / DAY) * DAY - (number(days) - 1.0) * DAY
+    let path: str = "/stats${query(["from", iso_text(from)])}"
+    if u.waits(d, path, 300.0, 5, 90.0) {
+        let s: view J = d.doc(path)
+        u.need("/projects", 600.0)
+        u.tiles(["New tickets", "Open now", "First reply", "Until solved"], ["${s.n("created")}", "${s.n("open_count")}", time_word(s, "first_reply_secs.median"), time_word(s, "resolution_median_secs")], ["${std.f64.round(s.f("created") / number(days) * 10.0) / 10.0} a day", "", if s.has("first_reply_secs.p90") { "9 of 10 within ${span(s.f("first_reply_secs.p90"), false)}" } else { "" }, "Half of them, or faster"])
+        let sets: [str; 3] = ["by_category", "by_project", "by_resolution"]
+        let words: [str; 3] = ["Tickets by category", "Tickets by project", "Solved as"]
+        for k in 0..3u64 {
+            let (names, values) = (Vec.new<str>(), Vec.new<f64>())
+            for x in s.l(sets[k]) { names.push(match k { 0 => if x.has("category") { category_label(x.o("category")) } else { "No category" }, 1 => if x.has("name") { x.o("name") } else { "No project" }, _ => resolution_label(x.o("resolution")) }); values.push(x.f("count")) }
+            u.bars(words[k], names, values)
+        }
+        if s.has("agent") {
+            let a: view J = s.sub("agent")
+            u.title("Frost")
+            u.tiles(["Solved without staff", "First reply", "Reopened", "Thumbs down"], [share(a, "resolved_share"), time_word(a, "first_reply_secs.median"), share(a, "reopen_rate"), share(a, "thumbs_down_rate")], ["", if a.has("first_reply_secs.p90") { "9 of 10 within ${span(a.f("first_reply_secs.p90"), false)}" } else { "" }, "", if a.has("flag_rate") { "${share(a, "flag_rate")} flagged by staff" } else { "" }])
+            let per: Vec<f64> = []
+            let total: f64 = 0.0
+            for x in a.l("cost_per_day") { per.push(x.f("cost_usd")); total += x.f("cost_usd") }
+            if per.len() > 1 {
+                let c: view Vec<J> = a.l("cost_per_day")
+                u.title("What it costs")
+                u.columns("cost$days", per, day_of(c[0].o("day")), day_of(c[c.len() - 1].o("day")), "")
+                u.gap(6.0)
+                u.para("${money(total)} in all${if a.has("cost_per_resolved") { ", ${money(a.f("cost_per_resolved"))} for each solved ticket" } else { "" }}. Tap a day for its cost.", 12.5, REG, LEFT, l.dim)
+            }
+            let (names, values) = (Vec.new<str>(), Vec.new<f64>())
+            for x in a.l("handoffs_by_reason") { names.push(handoff_label(x.o("reason"))); values.push(x.f("count")) }
+            u.bars("Why it handed over", names, values)
+        }
+    }
+    u.end()
+}
+/// `2026-12-30` as `Dec 30`.
+priv fn day_of(s: str) -> str { let d: Date = date_of(iso("${s[..std.num.min(10, s.len())]}T12:00:00Z").to_i64()); "${month_name(d)} ${d.day}" }

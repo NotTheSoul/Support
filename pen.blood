@@ -1,0 +1,342 @@
+/// `Canvas` on a phone: Android's own hardware-drawn canvas, called straight from Blood.
+namespace support
+
+/// What the pen needs, found once when the app opens. Paints and enum values are references we keep.
+@repr(C) @derive(Copy)
+pub struct Pen {
+    env: u64,
+    /// Good for one frame.
+    canvas: u64,
+    fill: u64,
+    wash: u64,
+    line: u64,
+    word: u64,
+    photo: u64,
+    path: u64,
+    rect: u64,
+    faces: [u64; 7],
+    aligns: [u64; 3],
+    clamp: u64,
+    cw: u64,
+    gradient: u64,
+    radii: u64,
+    m_rect: u64,
+    m_round: u64,
+    m_path: u64,
+    m_text: u64,
+    m_save: u64,
+    m_layer: u64,
+    m_scale: u64,
+    m_scale_at: u64,
+    m_shift: u64,
+    m_restore: u64,
+    m_clip: u64,
+    m_clip_path: u64,
+    m_image: u64,
+    m_color: u64,
+    m_width: u64,
+    m_shader: u64,
+    m_size: u64,
+    m_face: u64,
+    m_align: u64,
+    m_slant: u64,
+    m_space: u64,
+    m_measure: u64,
+    m_rewind: u64,
+    m_move: u64,
+    m_to: u64,
+    m_curve: u64,
+    m_close: u64,
+    m_box: u64,
+    m_boxes: u64,
+    m_set: u64,
+    m_gradient: u64,
+    c_path: u64,
+    m_new_path: u64,
+    /// Widths of texts already measured: `WIDTHS` pairs of a hash and a width.
+    widths: u64,
+    /// The icons drawn so far, a path each.
+    icons: u64,
+    // How the paints are set, so that the same setting isn't made twice.
+    fill_c: u32,
+    line_c: u32,
+    word_c: u32,
+    face: u32,
+    align: u32,
+    size: f32,
+    width: f32,
+    space: f32,
+}
+
+pub const WIDTHS: u64 = 16384
+
+/// Every op goes through one block of memory that the app's thread owns.
+pub layer Canvas.Phone(at: u64): Canvas needs { Jni, Os, std.Unsafe } {
+    fn rect(x: f32, y: f32, w: f32, h: f32, r: f32, color: u32) {
+        if (color & 0xFF) == 0 || w <= 0.0 || h <= 0.0 { return }
+        let p: Pen = pen(at)
+        pen_fill(at, mut p, color)
+        pen_box(p, x, y, w, h, r, p.fill)
+    }
+    fn corners(x: f32, y: f32, w: f32, h: f32, tl: f32, tr: f32, br: f32, bl: f32, color: u32) {
+        if (color & 0xFF) == 0 || w <= 0.0 || h <= 0.0 { return }
+        let p: Pen = pen(at)
+        pen_fill(at, mut p, color)
+        let a: u64 = j_floats(p.env, [tl, tl, tr, tr, br, br, bl, bl])
+        j_void(p.env, p.path, p.m_rewind, [0])
+        j_void(p.env, p.path, p.m_boxes, [jf(x), jf(y), jf(x + w), jf(y + h), a, p.cw])
+        j_drop(p.env, a)
+        j_void(p.env, p.canvas, p.m_path, [p.path, p.fill])
+    }
+    fn frame(x: f32, y: f32, w: f32, h: f32, r: f32, width: f32, color: u32) {
+        if (color & 0xFF) == 0 { return }
+        let p: Pen = pen(at)
+        pen_line(at, mut p, width, color)
+        pen_box(p, x + width / 2.0, y + width / 2.0, w - width, h - width, r - width / 2.0, p.line)
+    }
+    fn grad(x: f32, y: f32, w: f32, h: f32, r: f32, c0: u32, c1: u32) {
+        let p: Pen = pen(at)
+        let g: u64 = j_new(p.env, p.gradient, p.m_gradient, [jf(x), jf(y), jf(x), jf(y + h), argb(c0), argb(c1), p.clamp])
+        j_drop(p.env, j_obj(p.env, p.wash, p.m_shader, [g]))
+        pen_box(p, x, y, w, h, r, p.wash)
+        j_drop(p.env, g)
+    }
+    fn path(pts: [f32], width: f32, color: u32) {
+        let p: Pen = pen(at)
+        let n: u64 = pts.len() / 2
+        if n == 0 || (color & 0xFF) == 0 { return }
+        j_void(p.env, p.path, p.m_rewind, [0])
+        j_void(p.env, p.path, p.m_move, [jf(pts[0]), jf(pts[1])])
+        for i in 1..n { j_void(p.env, p.path, p.m_to, [jf(pts[i * 2]), jf(pts[i * 2 + 1])]) }
+        if width <= 0.0 {
+            j_void(p.env, p.path, p.m_close, [0])
+            pen_fill(at, mut p, color)
+            j_void(p.env, p.canvas, p.m_path, [p.path, p.fill])
+        } else {
+            pen_line(at, mut p, width, color)
+            j_void(p.env, p.canvas, p.m_path, [p.path, p.line])
+        }
+    }
+    fn text(s: str, x: f32, y: f32, size: f32, face: u32, align: u32, color: u32) {
+        if s.is_empty() || (color & 0xFF) == 0 { return }
+        let p: Pen = pen(at)
+        pen_word(mut p, size, face)
+        if p.align != align { j_void(p.env, p.word, p.m_align, [p.aligns[align.to_u64()]]); p.align = align }
+        if p.word_c != color { j_void(p.env, p.word, p.m_color, [argb(color)]); p.word_c = color }
+        put(at, p)
+        let t: u64 = j_text(p.env, s)
+        j_void(p.env, p.canvas, p.m_text, [t, jf(x), jf(y), p.word])
+        j_drop(p.env, t)
+    }
+    fn measure(s: str, size: f32, face: u32) -> f32 {
+        if s.is_empty() { return 0.0 }
+        let p: Pen = pen(at)
+        let key: u64 = text_hash(s, size, face)
+        let row: u64 = p.widths + (key % WIDTHS) * 16
+        if peek(row) == key { return std.ffi.Ptr.from_raw<f32>(row + 8).read() }
+        pen_word(mut p, size, face)
+        put(at, p)
+        let t: u64 = j_text(p.env, s)
+        let w: f32 = j_float(p.env, p.word, p.m_measure, [t])
+        j_drop(p.env, t)
+        poke(row, key)
+        std.ffi.MutPtr.from_raw<f32>(row + 8).write(w)
+        w
+    }
+    fn icon(id: u32, x: f32, y: f32, size: f32, color: u32) {
+        let p: Pen = pen(at)
+        let i: u64 = id.to_u64()
+        if i >= ICONS.len() || (color & 0xFF) == 0 { return }
+        let row: u64 = p.icons + i * 8
+        if peek(row) == 0 { poke(row, pen_icon(p, ICONS[i])) }
+        let solid: bool = i < SOLID
+        if solid { pen_fill(at, mut p, color) } else { pen_line(at, mut p, 2.0, color) }
+        let _ = j_int(p.env, p.canvas, p.m_save, [0])
+        j_void(p.env, p.canvas, p.m_shift, [jf(x), jf(y)])
+        j_void(p.env, p.canvas, p.m_scale, [jf(size / 24.0), jf(size / 24.0)])
+        j_void(p.env, p.canvas, p.m_path, [peek(row), if solid { p.fill } else { p.line }])
+        j_void(p.env, p.canvas, p.m_restore, [0])
+    }
+    fn image(id: u64, x: f32, y: f32, w: f32, h: f32, r: f32) {
+        if id == 0 { return }
+        let p: Pen = pen(at)
+        j_void(p.env, p.rect, p.m_set, [jf(x), jf(y), jf(x + w), jf(y + h)])
+        if r > 0.0 {
+            let _ = j_int(p.env, p.canvas, p.m_save, [0])
+            j_void(p.env, p.path, p.m_rewind, [0])
+            j_void(p.env, p.path, p.m_box, [jf(x), jf(y), jf(x + w), jf(y + h), jf(r), jf(r), p.cw])
+            let _ = j_bool(p.env, p.canvas, p.m_clip_path, [p.path])
+        }
+        j_void(p.env, p.canvas, p.m_image, [id, 0, p.rect, p.photo])
+        if r > 0.0 { j_void(p.env, p.canvas, p.m_restore, [0]) }
+    }
+    fn clip(x: f32, y: f32, w: f32, h: f32) {
+        let p: Pen = pen(at)
+        let _ = j_int(p.env, p.canvas, p.m_save, [0])
+        let _ = j_bool(p.env, p.canvas, p.m_clip, [jf(x), jf(y), jf(x + w), jf(y + h)])
+    }
+    fn group(x: f32, y: f32, w: f32, h: f32, alpha: f32, k: f32) {
+        let p: Pen = pen(at)
+        if alpha >= 0.999 { let _ = j_int(p.env, p.canvas, p.m_save, [0]) }
+        else {
+            let a: i32 = (if alpha < 0.0 { 0.0 } else { alpha } * 255.0).to_i32()
+            let _ = j_int(p.env, p.canvas, p.m_layer, [jf(x), jf(y), jf(x + w), jf(y + h), ji(a)])
+        }
+        if k != 1.0 { j_void(p.env, p.canvas, p.m_scale_at, [jf(k), jf(k), jf(x + w / 2.0), jf(y + h / 2.0)]) }
+    }
+    fn shift(dx: f32, dy: f32) {
+        let p: Pen = pen(at)
+        let _ = j_int(p.env, p.canvas, p.m_save, [0])
+        j_void(p.env, p.canvas, p.m_shift, [jf(dx), jf(dy)])
+    }
+    fn east(t: i64) -> i64 { zone_at(t) }
+    fn unclip() { let p: Pen = pen(at); j_void(p.env, p.canvas, p.m_restore, [0]) }
+}
+
+@inline pub fn pen(at: u64) -> Pen needs { std.Unsafe } { std.ffi.Ptr.from_raw<Pen>(at).read() }
+@inline pub fn put(at: u64, p: Pen) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<Pen>(at).write(p) }
+
+/// Ours are `0xRRGGBBAA`, Android's `0xAARRGGBB`.
+@inline pub fn argb(c: u32) -> u64 { ((c >> 8) | ((c & 0xFF) << 24)).to_u64() }
+
+priv fn pen_box(p: Pen, x: f32, y: f32, w: f32, h: f32, r: f32, paint: u64) needs { Jni, std.Unsafe } {
+    let most: f32 = if w < h { w / 2.0 } else { h / 2.0 }
+    let k: f32 = if r > most { most } else { r }
+    if k > 0.0 { j_void(p.env, p.canvas, p.m_round, [jf(x), jf(y), jf(x + w), jf(y + h), jf(k), jf(k), paint]) }
+    else { j_void(p.env, p.canvas, p.m_rect, [jf(x), jf(y), jf(x + w), jf(y + h), paint]) }
+}
+
+priv fn pen_fill(at: u64, mut p: Pen, color: u32) needs { Jni, std.Unsafe } {
+    if p.fill_c == color { return }
+    j_void(p.env, p.fill, p.m_color, [argb(color)])
+    p.fill_c = color
+    put(at, p)
+}
+
+priv fn pen_line(at: u64, mut p: Pen, width: f32, color: u32) needs { Jni, std.Unsafe } {
+    if p.line_c == color && p.width == width { return }
+    if p.line_c != color { j_void(p.env, p.line, p.m_color, [argb(color)]); p.line_c = color }
+    if p.width != width { j_void(p.env, p.line, p.m_width, [jf(width)]); p.width = width }
+    put(at, p)
+}
+
+/// Big bold titles are set a little tighter than the font asks for.
+priv fn pen_space(size: f32, face: u32) -> f32 { if face >= MONO_ { 0.0 } else if size >= 24.0 { -0.028 } else if size >= 18.0 { -0.016 } else { 0.0 } }
+
+priv fn pen_word(mut p: Pen, size: f32, face: u32) needs { Jni, std.Unsafe } {
+    if p.size != size { j_void(p.env, p.word, p.m_size, [jf(size)]); p.size = size }
+    let space: f32 = pen_space(size, face & 15)
+    if p.space != space { j_void(p.env, p.word, p.m_space, [jf(space)]); p.space = space }
+    if p.face == face { return }
+    if (p.face & 15) != (face & 15) { j_drop(p.env, j_obj(p.env, p.word, p.m_face, [p.faces[(face & 15).to_u64()]])) }
+    if (p.face & SLANT) != (face & SLANT) { j_void(p.env, p.word, p.m_slant, [jf(if face >= SLANT { -0.2 } else { 0.0 })]) }
+    p.face = face
+}
+
+@overflow(wrap) pub fn text_hash(s: str, size: f32, face: u32) -> u64 {
+    let h: u64 = 0xcbf2_9ce4_8422_2325 ^ (size.to_bits().to_u64() << 8) ^ face.to_u64()
+    for i in 0..s.len() { h = (h ^ s.byte(i).to_u64()) * 0x0000_0100_0000_01b3 }
+    // The low bits pick the row, so stir the high ones in. Never 0, which marks an empty row.
+    (h ^ (h >> 29)) | 1
+}
+
+/// One of the icons as an Android path.
+priv fn pen_icon(p: Pen, d: str) -> u64 needs { Jni, std.Unsafe } {
+    let o: u64 = j_new(p.env, p.c_path, p.m_new_path, [0])
+    let v: Vec<f32> = svg_path(d)
+    let i: u64 = 0
+    while i + 7 <= v.len() {
+        let k: f32 = v[i]
+        if k == 0.0 { j_void(p.env, o, p.m_move, [jf(v[i + 1]), jf(v[i + 2])]) }
+        else if k == 1.0 { j_void(p.env, o, p.m_to, [jf(v[i + 1]), jf(v[i + 2])]) }
+        else if k == 2.0 { j_void(p.env, o, p.m_curve, [jf(v[i + 1]), jf(v[i + 2]), jf(v[i + 3]), jf(v[i + 4]), jf(v[i + 5]), jf(v[i + 6])]) }
+        else { j_void(p.env, o, p.m_close, [0]) }
+        i += 7
+    }
+    j_keep(p.env, o)
+}
+
+/// Finds every class, method and paint. The canvas itself comes with each frame.
+pub fn make_pen(env: u64, assets: u64) -> Pen needs { Jni, Os, std.Unsafe } {
+    let canvas: u64 = j_class(env, c"android/graphics/Canvas")
+    let paint: u64 = j_class(env, c"android/graphics/Paint")
+    let path: u64 = j_class(env, c"android/graphics/Path")
+    let rect: u64 = j_class(env, c"android/graphics/RectF")
+    let gradient: u64 = j_class(env, c"android/graphics/LinearGradient")
+    let m_style: u64 = j_method(env, paint, c"setStyle", c"(Landroid/graphics/Paint$$Style;)V")
+    // Smooth edges and pictures, letters placed between whole pixels, and their real widths at any size.
+    let flags: [u64; 1] = [ji(1 | 2 | 64 | 128)]
+    let init: u64 = j_method(env, paint, c"<init>", c"(I)V")
+    let line: u64 = j_new(env, paint, init, flags)
+    j_void(env, line, m_style, [j_const(env, c"android/graphics/Paint$$Style", c"STROKE", c"Landroid/graphics/Paint$$Style;")])
+    j_do(env, line, c"setStrokeCap", c"(Landroid/graphics/Paint$$Cap;)V", [j_const(env, c"android/graphics/Paint$$Cap", c"ROUND", c"Landroid/graphics/Paint$$Cap;")])
+    j_do(env, line, c"setStrokeJoin", c"(Landroid/graphics/Paint$$Join;)V", [j_const(env, c"android/graphics/Paint$$Join", c"ROUND", c"Landroid/graphics/Paint$$Join;")])
+    let align: std.ffi.CStr = c"android/graphics/Paint$$Align"
+    let align_t: std.ffi.CStr = c"Landroid/graphics/Paint$$Align;"
+    let m_new_path: u64 = j_method(env, path, c"<init>", c"()V")
+    let m_gradient: u64 = j_method(env, gradient, c"<init>", c"(FFFFIILandroid/graphics/Shader$$TileMode;)V")
+    Pen {
+        env, canvas: 0,
+        fill: j_keep(env, j_new(env, paint, init, flags)),
+        wash: j_keep(env, j_new(env, paint, init, flags)),
+        line: j_keep(env, line),
+        word: j_keep(env, j_new(env, paint, init, flags)),
+        photo: j_keep(env, j_new(env, paint, init, flags)),
+        path: j_keep(env, j_new(env, path, m_new_path, [0])),
+        rect: j_keep(env, j_new(env, rect, j_method(env, rect, c"<init>", c"()V"), [0])),
+        faces: [
+            pen_face(env, assets, "sans.ttf", "400"), pen_face(env, assets, "sans.ttf", "500"), pen_face(env, assets, "sans.ttf", "600"),
+            pen_face(env, assets, "sans.ttf", "700"), pen_face(env, assets, "sans.ttf", "800"),
+            pen_face(env, assets, "mono.ttf", "400"), pen_face(env, assets, "mono.ttf", "700"),
+        ],
+        aligns: [j_keep(env, j_const(env, align, c"LEFT", align_t)), j_keep(env, j_const(env, align, c"CENTER", align_t)), j_keep(env, j_const(env, align, c"RIGHT", align_t))],
+        clamp: j_keep(env, j_const(env, c"android/graphics/Shader$$TileMode", c"CLAMP", c"Landroid/graphics/Shader$$TileMode;")),
+        cw: j_keep(env, j_const(env, c"android/graphics/Path$$Direction", c"CW", c"Landroid/graphics/Path$$Direction;")),
+        gradient: j_keep(env, gradient),
+        radii: 0,
+        m_rect: j_method(env, canvas, c"drawRect", c"(FFFFLandroid/graphics/Paint;)V"),
+        m_round: j_method(env, canvas, c"drawRoundRect", c"(FFFFFFLandroid/graphics/Paint;)V"),
+        m_path: j_method(env, canvas, c"drawPath", c"(Landroid/graphics/Path;Landroid/graphics/Paint;)V"),
+        m_text: j_method(env, canvas, c"drawText", c"(Ljava/lang/String;FFLandroid/graphics/Paint;)V"),
+        m_save: j_method(env, canvas, c"save", c"()I"),
+        m_layer: j_method(env, canvas, c"saveLayerAlpha", c"(FFFFI)I"),
+        m_scale: j_method(env, canvas, c"scale", c"(FF)V"),
+        m_scale_at: j_method(env, canvas, c"scale", c"(FFFF)V"),
+        m_shift: j_method(env, canvas, c"translate", c"(FF)V"),
+        m_restore: j_method(env, canvas, c"restore", c"()V"),
+        m_clip: j_method(env, canvas, c"clipRect", c"(FFFF)Z"),
+        m_clip_path: j_method(env, canvas, c"clipPath", c"(Landroid/graphics/Path;)Z"),
+        m_image: j_method(env, canvas, c"drawBitmap", c"(Landroid/graphics/Bitmap;Landroid/graphics/Rect;Landroid/graphics/RectF;Landroid/graphics/Paint;)V"),
+        m_color: j_method(env, paint, c"setColor", c"(I)V"),
+        m_width: j_method(env, paint, c"setStrokeWidth", c"(F)V"),
+        m_shader: j_method(env, paint, c"setShader", c"(Landroid/graphics/Shader;)Landroid/graphics/Shader;"),
+        m_size: j_method(env, paint, c"setTextSize", c"(F)V"),
+        m_face: j_method(env, paint, c"setTypeface", c"(Landroid/graphics/Typeface;)Landroid/graphics/Typeface;"),
+        m_align: j_method(env, paint, c"setTextAlign", c"(Landroid/graphics/Paint$$Align;)V"),
+        m_slant: j_method(env, paint, c"setTextSkewX", c"(F)V"),
+        m_space: j_method(env, paint, c"setLetterSpacing", c"(F)V"),
+        m_measure: j_method(env, paint, c"measureText", c"(Ljava/lang/String;)F"),
+        m_rewind: j_method(env, path, c"rewind", c"()V"),
+        m_move: j_method(env, path, c"moveTo", c"(FF)V"),
+        m_to: j_method(env, path, c"lineTo", c"(FF)V"),
+        m_curve: j_method(env, path, c"cubicTo", c"(FFFFFF)V"),
+        m_close: j_method(env, path, c"close", c"()V"),
+        m_box: j_method(env, path, c"addRoundRect", c"(FFFFFFLandroid/graphics/Path$$Direction;)V"),
+        m_boxes: j_method(env, path, c"addRoundRect", c"(FFFF[FLandroid/graphics/Path$$Direction;)V"),
+        m_set: j_method(env, rect, c"set", c"(FFFF)V"),
+        m_gradient,
+        // Last: keeping a class drops the reference the lines above look it up by.
+        c_path: j_keep(env, path), m_new_path,
+        widths: Os.calloc(WIDTHS, 16),
+        icons: Os.calloc(ICONS.len() + 1, 8),
+        // Nothing is set yet; none of these is a value the app uses.
+        fill_c: 1, line_c: 1, word_c: 1, face: 9, align: 9, size: -1.0, width: -1.0, space: 0.0,
+    }
+}
+
+/// A weight of one of the two fonts in the package.
+pub fn pen_face(env: u64, assets: u64, file: str, weight: str) -> u64 needs { Jni, std.Unsafe } {
+    let b: u64 = j_make(env, c"android/graphics/Typeface$$Builder", c"(Landroid/content/res/AssetManager;Ljava/lang/String;)V", [assets, j_text(env, file)])
+    let _ = j_get(env, b, c"setFontVariationSettings", c"(Ljava/lang/String;)Landroid/graphics/Typeface$$Builder;", [j_text(env, "'wght' $weight")])
+    j_keep(env, j_get(env, b, c"build", c"()Landroid/graphics/Typeface;", [0]))
+}

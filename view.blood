@@ -1,0 +1,397 @@
+/// What's behind a ticket: the player and their device, files read as text, and pictures up close.
+namespace support
+
+/// Facts in a card, two words a line. A tap copies the second.
+pub fn Ui.facts(mut u: Ui, id: str, names: Vec<str>, values: Vec<str>) needs { Canvas } {
+    let l: Look = u.look
+    let n: u64 = names.len()
+    if n == 0 { return }
+    let left: f32 = 104.0 * l.font
+    for i in 0..n {
+        let b: u64 = u.lay(key(names[i]), names[i], 1000.0, 12.5, MED, false)
+        left = std.num.max(left, std.num.min(u.wide * 0.42, u.blocks[b].w + 14.0))
+    }
+    let hs: Vec<f32> = []
+    let tall: f32 = 16.0
+    for i in 0..n {
+        let b: u64 = u.lay(key(values[i]), values[i], u.wide - left - 30.0, 13.5, REG, false)
+        let h: f32 = std.num.max(30.0, u.blocks[b].h + 12.0)
+        hs.push(h)
+        tall += h
+    }
+    let y: f32 = u.y
+    u.y += tall
+    if !u.sees(y, tall) { return }
+    Canvas.rect(u.x, y, u.wide, tall, 22.0, l.card)
+    let at: f32 = y + 8.0
+    for i in 0..n {
+        let me: u64 = key_s(id, names[i])
+        if u.tap(me, u.x, at, u.wide, hs[i]) { u.acts.push(.Copy(values[i].clone())) }
+        let g: f32 = u.glow(me)
+        if g > 0.01 { Canvas.rect(u.x + 4.0, at, u.wide - 8.0, hs[i], 12.0, faint(l.ink, 0.07 * g)) }
+        let _ = u.line(names[i], u.x + 16.0, at + 6.0 + 9.0 * l.font, left - 10.0, 12.5, MED, l.dim)
+        let b: u64 = u.lay(key(values[i]), values[i], u.wide - left - 30.0, 13.5, REG, false)
+        u.block(b, u.x + 14.0 + left, at + 6.0, LEFT, l.ink)
+        at += hs[i]
+    }
+}
+priv fn note(mut names: Vec<str>, mut values: Vec<str>, name: str, value: str) { if !value.trim().is_empty() { names.push(name.clone()); values.push(value.clone()) } }
+
+pub fn page_details(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    let id: str = p.id.clone()
+    let path: str = ticket_path(id, "")
+    let t: view J = d.ticket(id)
+    u.bar("Player and device", if t.n("number") > 0 { "#${t.n("number")} · ${title_of(t)}" } else { "" }, 0.0)
+    u.begin(p.key)
+    u.need("/projects", 600.0)
+    if !u.waits(d, path, 60.0, 5, 62.0) { u.end(); return }
+    let l: Look = u.look
+    let who: str = player(t)
+    let (x, y, w) = (u.x, u.y, u.wide)
+    let uuid: str = if t.has("user.uuid") { t.o("user.uuid") } else { t.o("contact_uuid") }
+    u.y += 76.0
+    u.head(d, uuid, who, x + 4.0, y + 8.0, 56.0)
+    let _ = u.line(who, x + 74.0, y + 26.0, w - 80.0, 20.0, BOLD, l.ink)
+    let _ = u.badge(if t.b("contact.linked") { "Linked" } else { "Discord only" }, x + 74.0, y + 52.0, if t.b("contact.linked") { GOOD } else { NOTE }, .None)
+    let (n, v) = (Vec.new<str>(), Vec.new<str>())
+    note(mut n, mut v, "Minecraft", if t.has("user.username") { t.o("user.username") } else { "" })
+    note(mut n, mut v, "UUID", uuid)
+    note(mut n, mut v, "Discord", t.o("contact.discord_username"))
+    note(mut n, mut v, "Discord ID", t.o("contact.discord_user_id"))
+    if t.has("contact.guild_joined_at") { note(mut n, mut v, "On the server", "Since ${day_text(iso(t.o("contact.guild_joined_at")))}") }
+    if t.has("user.first_login_at") { note(mut n, mut v, "First login", day_text(iso(t.o("user.first_login_at")))) }
+    note(mut n, mut v, "Language", if t.has("language") { language_label(t.o("language")) } else { "" })
+    if t.b("user.blacklisted") { note(mut n, mut v, "Account", "Blacklisted") }
+    if t.has("contact.blocked_until") { note(mut n, mut v, "Blocked until", date_time(iso(t.o("contact.blocked_until")))) }
+    note(mut n, mut v, "Block reason", t.o("contact.block_reason"))
+    u.facts("fx.who", n, v)
+    let others: str = "/tickets${query(["q", who.clone()])}"
+    if d.views() && !who.is_empty() { u.need(others, 120.0) }
+
+    let c: str = "client_info"
+    let (n2, v2) = (Vec.new<str>(), Vec.new<str>())
+    note(mut n2, mut v2, "Minecraft", if t.has("$c.mc_version") { t.o("$c.mc_version") } else { t.o("log_summary.minecraft_version") })
+    note(mut n2, mut v2, "Loader", if t.has("$c.loader") { t.o("$c.loader") } else { "${t.s("log_summary.loader")} ${t.s("log_summary.loader_version")}" })
+    note(mut n2, mut v2, "Launcher", if t.has("$c.launcher") { t.o("$c.launcher") } else { t.o("log_summary.launcher") })
+    note(mut n2, mut v2, "PolyPlus", t.o("$c.polyplus_version"))
+    note(mut n2, mut v2, "Java", if t.has("$c.java") { t.o("$c.java") } else { t.o("log_summary.java") })
+    note(mut n2, mut v2, "System", if t.has("$c.os") { "${t.s("$c.os")} ${t.s("$c.arch")}" } else { t.o("log_summary.os") })
+    note(mut n2, mut v2, "Graphics", if t.has("$c.gpu_model") { "${t.s("$c.gpu_vendor")} ${t.s("$c.gpu_model")}" } else { t.o("log_summary.gpu") })
+    note(mut n2, mut v2, "Renderer", if t.has("$c.renderer") { t.o("$c.renderer") } else { t.o("log_summary.renderer") })
+    if t.n("$c.system_ram_mb") > 0 { note(mut n2, mut v2, "Memory", "${if t.n("$c.allocated_ram_mb") > 0 { "${t.n("$c.allocated_ram_mb")} of " } else { "" }}${t.n("$c.system_ram_mb")} MB") }
+    let own: str = ""
+    for m in t.l("$c.polyfrost_mods") { if !own.is_empty() { own.push("\n") }; own.push("${m.s("id")} ${m.s("version")}") }
+    if own.is_empty() { for m in t.l("log_summary.mods.polyfrost") { if !own.is_empty() { own.push("\n") }; own.push("${m.s("id")} ${m.s("version")}") } }
+    note(mut n2, mut v2, "Our mods", own)
+    if t.n("$c.third_party_mod_count") > 0 { note(mut n2, mut v2, "Other mods", "${t.n("$c.third_party_mod_count")}") }
+    if !n2.is_empty() { u.title("Device"); u.facts("fx.dev", n2, v2) }
+
+    let (n3, v3) = (Vec.new<str>(), Vec.new<str>())
+    let s: str = "log_summary"
+    note(mut n3, mut v3, "Suspected", if t.has("$s.suspected") { "${if t.has("$s.suspected.name") { t.s("$s.suspected.name") } else { t.s("$s.suspected.id") }} ${t.s("$s.suspected.version")}" } else { t.o("$s.suspected_mod") })
+    note(mut n3, mut v3, "Exception", t.o("$s.exception.type"))
+    note(mut n3, mut v3, "Message", t.o("$s.exception.message"))
+    note(mut n3, mut v3, "At", t.o("$s.exception.at"))
+    note(mut n3, mut v3, "Known as", t.join("$s.signatures", ", "))
+    note(mut n3, mut v3, "File", t.o("$s.file_name"))
+    let added: str = ""
+    let many: u64 = 0
+    for m in t.l("$s.mods.player_added") { many += 1; if many > 60 { continue }; if !added.is_empty() { added.push(", ") }; added.push(m.s("id")) }
+    if many > 60 { added.push(" and ${many - 60} more") }
+    note(mut n3, mut v3, "Added mods", added)
+    if !n3.is_empty() {
+        u.title("What their log says")
+        u.facts("fx.log", n3, v3)
+        u.gap(6.0)
+        if t.has("$s.attachment_id") { if u.button(key("dt.log"), "Read the log", .Some(I_FILE_TEXT), u.x, u.y, u.wide, 46.0, TONAL, false) { u.go("file", "$id/${t.s("$s.attachment_id")}") }; u.gap(48.0) }
+        if t.has("$s.fingerprint") { if u.button(key("dt.crash"), "Other tickets with this crash", .Some(I_BUG), u.x, u.y, u.wide, 46.0, GREY, false) { u.go("crash", t.o("$s.fingerprint")) }; u.gap(48.0) }
+    }
+
+    if t.has("agent_notes") { u.title("Notes of ${frost(t)}"); let b: u64 = u.lay(key(t.o("agent_notes")), t.o("agent_notes"), u.wide - 32.0, 13.5, REG, true); let h: f32 = u.blocks[b].h + 28.0; Canvas.rect(u.x, u.y, u.wide, h, 22.0, l.frost); u.block(b, u.x + 16.0, u.y + 14.0, LEFT, l.ink); u.y += h }
+    let files: view Vec<J> = t.l("attachments")
+    if !files.is_empty() {
+        u.title("Files")
+        for i in 0..files.len() {
+            let f: view J = files[i]
+            let fid: str = f.o("id")
+            if u.row(key_s("df", fid), Row { title: f.o("file_name"), sub: "${size_text(f.n("size_bytes"))} · ${ago(iso(f.o("created_at")), u.now)}${if f.has("gone_at") { " · gone" } else { "" }}", icon: .Some(if is_image(f) { I_IMAGE } else if f.s("kind") == "crash_report" { I_BUG } else { I_FILE_TEXT }), tone: if f.s("kind") == "crash_report" { BAD } else { INFO } }, i, files.len()) {
+                if is_text(f) { u.go("file", "$id/$fid") } else if is_image(f) { u.sheet("picture", "$id/$fid") } else { u.acts.push(.File { ready: false, parts: [file_path(fid), f.o("file_name"), f.o("content_type")] }) }
+            }
+        }
+    }
+    let issues: view Vec<J> = t.l("issues")
+    if !issues.is_empty() { u.title("Issues") }
+    for i in 0..issues.len() { let q: view J = issues[i]; if u.row(key_s("di", q.o("id")), Row { title: q.o("title"), sub: "${q.s("repo")}${if q.has("number") { " #${q.n("number")}" } else { "" }} · ${issue_state(q.o("state"))}", icon: .Some(I_CIRCLE_DOT), tone: issue_tone(q.o("state")) }, i, issues.len()) { u.go("issue", q.o("id")) } }
+    let builds: view Vec<J> = t.l("test_builds")
+    if !builds.is_empty() { u.title("Test builds") }
+    for i in 0..builds.len() { let q: view J = builds[i]; if u.row(key_s("db", q.o("id")), Row { title: q.o("label"), sub: "${q.s("project_name")} · ${build_state(q)}", icon: .Some(I_PACKAGE), tone: INFO }, i, builds.len()) { u.go("builds", "") } }
+    if d.views() {
+        let rows: Vec<u64> = []
+        let all: view Vec<J> = d.doc(others).items()
+        for i in 0..all.len() { if all[i].s("contact_id") == t.s("contact_id") && all[i].s("id") != id { rows.push(i) } }
+        if !rows.is_empty() { u.title("Their other tickets") }
+        for i in 0..rows.len() { u.ticket_row(d, all[rows[i]], i, rows.len(), "all") }
+    }
+    if t.b("can_manage") {
+        u.title("Filed under")
+        u.y -= 26.0
+        u.fields(d, t, id)
+        if t.has("contact.id") { u.gap(12.0); if u.row(key("dt.privacy"), Row { title: "Block, export or delete", icon: .Some(I_SHIELD), tone: BAD }, 0, 1) { u.sheet("privacy", id) } }
+    }
+    u.end()
+}
+pub fn build_state(b: J) -> str {
+    if b.b("bad") { return "Marked bad" }
+    if b.has("released_at") { return "Released" }
+    let r: str = ""
+    for a in b.l("answers") { r = match a.o("outcome") { "fixed" => "Player says fixed", "still_broken" => "Player says still broken", _ => "Player says something new broke" } }
+    if !r.is_empty() { return move r }
+    if b.has("installs") { return "Tried by the player" }
+    if b.has("sent_at") { "Sent" } else { "Not sent yet" }
+}
+
+// ── reading a file ──────────────────────────────────────────────────────────────────────────
+
+/// A file cut into rows as wide as the screen. `rows`: from, to, and the line's number if it starts one.
+pub struct Reader { path: str, rev: u64, cols: u64, rows: Vec<(u64, u64, u64)>, find: str, hits: Vec<u64>, at: u64 }
+pub fn no_reader() -> Reader { Reader { path: "", rev: 0, cols: 0, rows: [], find: "", hits: [], at: 0 } }
+
+pub fn cut_rows(s: str, cols: u64) -> Vec<(u64, u64, u64)> {
+    let out: Vec<(u64, u64, u64)> = []
+    let from: u64 = 0
+    let line: u64 = 1
+    let i: u64 = 0
+    let n: u64 = s.len()
+    while from < n {
+        while i < n && s.byte(i) != 10 { i += 1 }
+        let to: u64 = if i > from && s.byte(i - 1) == 13 { i - 1 } else { i }
+        let a: u64 = from
+        let first: bool = true
+        while first || a < to {
+            // A tab is drawn four wide.
+            let room: u64 = cols
+            for j in a..std.num.min(to, a + cols) { if s.byte(j) == 9 && room > 12 { room -= 3 } }
+            let b: u64 = if to - a <= room { to } else { s.floor_char_boundary(a + room) }
+            out.push((a, b, if first { line } else { 0 }))
+            first = false
+            a = b
+        }
+        line += 1
+        i += 1
+        from = i
+    }
+    out
+}
+/// Rows that have this in them, whatever its case.
+priv fn find_rows(s: str, rows: Vec<(u64, u64, u64)>, what: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let w: Vec<u8> = []
+    for i in 0..what.len() { w.push(low(what.byte(i))) }
+    if w.is_empty() { return move out }
+    let r: u64 = 0
+    let i: u64 = 0
+    while i + w.len() <= s.len() {
+        if low(s.byte(i)) == w[0] {
+            let j: u64 = 1
+            while j < w.len() && low(s.byte(i + j)) == w[j] { j += 1 }
+            if j == w.len() {
+                while r + 1 < rows.len() && rows[r + 1].0 <= i { r += 1 }
+                if out.is_empty() || out[out.len() - 1] != r { out.push(r) }
+                if out.len() >= 5000 { break }
+            }
+        }
+        i += 1
+    }
+    out
+}
+priv fn row_ink(l: Look, s: str) -> u32 {
+    if s.contains("ERROR") || s.contains("FATAL") || s.contains("Exception") || s.contains("Caused by") { return l.on_bad }
+    if s.contains("WARN") { return l.on_note }
+    if s.starts_with("\tat ") || s.starts_with("    at ") { return l.dim }
+    l.ink
+}
+
+pub fn page_file(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    let l: Look = u.look
+    let (id, fid) = halves(p.id)
+    let t: view J = d.ticket(id)
+    let f: view J = file_of(t, fid)
+    let name: str = f.o("file_name")
+    let path: str = file_path(fid)
+    u.bar(if name.is_empty() { "File" } else { name.clone() }, "${size_text(f.n("size_bytes"))}${if f.b("redacted") { " · private parts removed" } else { "" }}", 92.0)
+    let ready: bool = d.has(path)
+    if ready {
+        if u.knob(key("rd.share"), I_SHARE_2, u.w - 76.0, u.top + 30.0, 20.0, 20.0, 0, l.ink) { u.sheet("share file", p.id) }
+        if u.knob(key("rd.save"), I_DOWNLOAD, u.w - 32.0, u.top + 30.0, 20.0, 20.0, 0, l.ink) { u.acts.push(.File { ready: false, parts: [path.clone(), name.clone(), if name.ends_with(".txt") { "text/plain" } else { "application/octet-stream" }] }) }
+    }
+    u.need(path, 1.0e9)
+    u.column()
+    u.y = u.from
+    if !ready { u.y += 8.0; if d.bad(path).is_empty() { u.ghosts(6, 40.0) } else { u.failed(d, path) }; return }
+    u.search("rd.find", "Find in the file")
+    let size: f32 = 11.5
+    let cw: f32 = u.width("MMMMMMMMMM", size, MONO_) / 10.0
+    let gut: f32 = 40.0
+    let cols: u64 = std.num.max(20, ((u.w - gut - 16.0) / cw).to_u64())
+    let rev: u64 = 0
+    if d.find(path) is .Some(i) { rev = d.docs[i].rev }
+    let s: view str = d.doc(path).text
+    let k: Reader = std.mem.replace(mut u.reader, no_reader())
+    if k.path != path || k.rev != rev || k.cols != cols { k = Reader { path: path.clone(), rev, cols, rows: cut_rows(s, cols), find: "", hits: [], at: 0 } }
+    let word: str = u.get("rd.find").trim()
+    let lead: f32 = 16.5 * l.font
+    let jump: bool = false
+    if word != k.find { if u.t - u.typed_at < 0.2 { u.moving = true } else { k.hits = find_rows(s, k.rows, word); k.find = word.clone(); k.at = 0; jump = !k.hits.is_empty() } }
+    // Where to look first: the exception, warnings, and the end.
+    if word.is_empty() {
+        u.y += 8.0
+        let names: [str; 5] = ["Caused by", "Exception", "ERROR", "WARN", "Mixin"]
+        let ons: [bool; 5] = [false, false, false, false, false]
+        if u.tags("rd.jump", names[0..5], names[0..5], ons[0..5]) is .Some(x) { u.acts.push(.Do { what: "find in file", id: x }) }
+    } else {
+        u.y += 4.0
+        let n: u64 = k.hits.len()
+        u.mid(if n == 0 { "Not in this file" } else { "${k.at + 1} of $n${if n >= 5000 { "+" } else { "" }}" }, u.x + 6.0, u.y + 20.0, 13.0, SEMI, LEFT, l.dim)
+        if n > 0 {
+            if u.knob(key("rd.up"), I_CHEVRON_UP, u.x + u.wide - 66.0, u.y + 20.0, 19.0, 20.0, l.card, l.ink) { k.at = (k.at + n - 1) % n; jump = true }
+            if u.knob(key("rd.down"), I_CHEVRON_DOWN, u.x + u.wide - 20.0, u.y + 20.0, 19.0, 20.0, l.card, l.ink) { k.at = (k.at + 1) % n; jump = true }
+        }
+        u.y += 40.0
+    }
+    u.from = u.y + 8.0
+    let foot: f32 = u.till
+    let r: u64 = u.roll_of(p.key)
+    if jump { u.rolls[r].total = k.rows.len().to_f32() * lead + 40.0; u.rolls[r].max = std.num.max(0.0, u.rolls[r].total - (foot - u.from)); u.rolls[r].pos = std.num.clamp(k.hits[k.at].to_f32() * lead - (foot - u.from) * 0.35, 0.0, u.rolls[r].max); u.rolls[r].vel = 0.0; u.rolls[r].aim = -1.0; u.moving = true }
+    Canvas.rect(0.0, u.from - 4.0, u.w, u.h - u.from + 4.0, 0.0, l.low)
+    u.page = p.key
+    let top: f32 = u.roll(p.key, ROLL, 0.0, u.from, u.w, foot - u.from)
+    let first: u64 = std.num.max(0.0, (u.from - top) / lead).to_u64()
+    let last: u64 = std.num.min(k.rows.len(), first + ((foot - u.from) / lead).to_u64() + 2)
+    let hit: u64 = 0
+    while hit < k.hits.len() && k.hits[hit] < first { hit += 1 }
+    // The start of a long line gives its colour to the rows after it.
+    let from: u64 = std.num.min(first, k.rows.len())
+    while from > 0 && from < k.rows.len() && k.rows[from].2 == 0 { from -= 1 }
+    let ink: u32 = l.ink
+    for i in from..last {
+        if k.rows[i].2 > 0 {
+            let end: u64 = i + 1
+            while end < k.rows.len() && k.rows[end].2 == 0 && end - i < 8 { end += 1 }
+            ink = row_ink(l, s[k.rows[i].0..k.rows[end - 1].1].clone())
+        }
+        if i < first { continue }
+        let y: f32 = top + i.to_f32() * lead
+        let (a, b, n) = k.rows[i]
+        if hit < k.hits.len() && k.hits[hit] == i { Canvas.rect(gut - 4.0, y, u.w - gut, lead, 4.0, if k.hits[k.at] == i { l.pick } else { l.note }); hit += 1 }
+        if n > 0 { u.mid("$n", gut - 10.0, y + lead / 2.0, 9.0, MONO_, RIGHT, faint(l.dim, 0.7)) }
+        let bit: str = s[a..b].clone()
+        let one: str = bit.replace("\t", "    ")
+        u.mid(one, gut, y + lead / 2.0, size, MONO_, LEFT, ink)
+    }
+    u.unroll(p.key, k.rows.len().to_f32() * lead + 40.0)
+    u.page = 0
+    u.reader = move k
+}
+
+pub fn sheet_share_file(mut u: Ui, d: Data, at: str) needs { Canvas } {
+    let (_, fid) = halves(at)
+    let s: view str = d.doc(file_path(fid)).text
+    u.sheet_title("Share the text", "")
+    let big: bool = s.len() > 300_000
+    if u.row(key("sf.copy"), Row { title: "Copy all of it", sub: if big { "Only the last part, it's a big file." } else { "" }, icon: .Some(I_COPY), arrow: false }, 0, 2) { u.acts.push(.Shut); u.acts.push(.Copy(s[s.floor_char_boundary(if big { s.len() - 300_000 } else { 0 })..].clone())) }
+    if u.row(key("sf.send"), Row { title: "Send it to another app", sub: if big { "Only the last part, it's a big file." } else { "" }, icon: .Some(I_SHARE_2), arrow: false }, 1, 2) { u.acts.push(.Shut); u.acts.push(.Share(s[s.floor_char_boundary(if big { s.len() - 100_000 } else { 0 })..].clone())) }
+}
+
+// ── a picture up close ──────────────────────────────────────────────────────────────────────
+
+/// Two fingers make it bigger, and a tap does too. `id` is `ticket/file`, or a picture's address.
+pub fn draw_picture(mut u: Ui, d: Data, s: Layer) needs { Canvas } {
+    let (t, fid) = halves(s.id)
+    let f: view J = file_of(d.ticket(t), fid)
+    let (pic, pw, ph, bad) = u.photo(d, file_path(fid))
+    Canvas.rect(0.0, 0.0, u.w, u.h, 0.0, faint(0x000000FF, 0.92 * s.k))
+    let me: u64 = key_n("zoom", s.key)
+    u.spot(key_n("pan", s.key), ZOOM, 0.0, 0.0, u.w, u.h)
+    let hit: bool = u.tap(me, 0.0, 0.0, u.w, u.h)
+    if hit {
+        if u.f.zoom > 1.05 { u.f.zoom = 1.0; u.f.zx = 0.0; u.f.zy = 0.0 }
+        else { let (ax, ay) = (u.f.at_x - u.w / 2.0, u.f.at_y - u.h / 2.0); u.f.zoom = 2.6; u.f.zx = ax - ax * 2.6; u.f.zy = ay - ay * 2.6 }
+        u.moving = true
+    }
+    if pic != 0 && pw > 0.0 && ph > 0.0 {
+        let k: f32 = std.num.min(u.w / pw, (u.h - u.top - u.bottom - 20.0) / ph)
+        let (w, h) = (pw * k, ph * k)
+        let z: f32 = u.f.zoom
+        // It can't be pushed off the screen.
+        let mx: f32 = std.num.max(0.0, (w * z - u.w) / 2.0)
+        let my: f32 = std.num.max(0.0, (h * z - u.h) / 2.0)
+        u.f.zx = std.num.clamp(u.f.zx, -mx, mx)
+        u.f.zy = std.num.clamp(u.f.zy, -my, my)
+        let grow: f32 = z * (0.92 + 0.08 * s.k)
+        Canvas.image(pic, u.w / 2.0 + u.f.zx - w * grow / 2.0, u.h / 2.0 + u.f.zy - h * grow / 2.0, w * grow, h * grow, 0.0)
+    } else if bad { u.mid("This picture can't be loaded.", u.w / 2.0, u.h / 2.0, 15.0, MED, MID, 0xFFFFFFFF) } else { u.spin(u.w / 2.0, u.h / 2.0, 13.0, 3.0, 0xFFFFFFFF) }
+    let y: f32 = u.top + 30.0
+    if u.f.zoom < 1.05 {
+        let _ = u.line(f.o("file_name"), 62.0, y, u.w - 130.0, 15.0, SEMI, faint(0xFFFFFFFF, s.k))
+        if u.knob(key("pc.save"), I_DOWNLOAD, u.w - 32.0, y, 20.0, 21.0, 0x00000066, 0xFFFFFFFF) { u.acts.push(.File { ready: false, parts: [file_path(fid), f.o("file_name"), if f.s("content_type").is_empty() { "image/png" } else { f.o("content_type") }] }) }
+    }
+    if u.knob(key("pc.x"), I_X, 32.0, y, 20.0, 22.0, 0x00000066, 0xFFFFFFFF) { u.acts.push(.Shut) }
+}
+
+// ── adding pictures ─────────────────────────────────────────────────────────────────────────
+
+/// The phone's newest pictures, up to four of them picked for the next message.
+pub fn sheet_attach(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    let l: Look = u.look
+    let n: u64 = u.picked(id)
+    u.sheet_title("Add pictures", if n == 0 { "Up to 4, sent with your next message." } else { "$n of 4 picked" })
+    if !u.waits(d, PHONE_PICTURES, 20.0, 2, 90.0) { return }
+    let v: view J = d.doc(PHONE_PICTURES)
+    if !v.b("allowed") {
+        u.para("Android asks once whether this app may see your pictures. Picking only a few works too.", 14.0, REG, LEFT, l.dim)
+        u.gap(14.0)
+        if u.button(key("at.ask"), "Choose what it may see", .Some(I_IMAGE), u.x, u.y, u.wide, 50.0, FILLED, false) { u.acts.push(.Do { what: "allow pictures", id: "" }); u.acts.push(.Again(PHONE_PICTURES)) }
+        u.gap(54.0)
+        return
+    }
+    let all: view Vec<J> = v.items()
+    let w: f32 = (u.wide - 12.0) / 4.0
+    let picked: str = u.get("pics:$id").to_owned()
+    for i in 0..all.len() {
+        let x: f32 = u.x + (i % 4).to_f32() * (w + 4.0)
+        let y: f32 = u.y + (i / 4).to_f32() * (w + 4.0)
+        if !u.sees(y - 200.0, w + 400.0) { continue }
+        let url: str = "content://media/external/images/media/${all[i].text}"
+        let (pic, _, _, _) = u.photo(d, url)
+        let me: u64 = key_s("at", url)
+        if u.tap(me, x, y, w, w) { u.acts.push(.Do { what: "add picture", id: url.clone() }) }
+        let place: u64 = 0
+        let c: u64 = 0
+        for q in picked.split("\n") { c += 1; if q == url { place = c } }
+        let k: f32 = u.ease(me, if place > 0 { 1.0 } else { 0.0 }, 24.0)
+        let gap: f32 = 7.0 * k
+        Canvas.rect(x, y, w, w, 12.0, if place > 0 { l.pick } else { l.card })
+        if pic != 0 { Canvas.image(pic, x + gap, y + gap, w - gap * 2.0, w - gap * 2.0, 12.0) }
+        if place > 0 { Canvas.rect(x + w - 26.0, y + 4.0, 22.0, 22.0, 11.0, l.main); u.mid("$place", x + w - 15.0, y + 15.0, 12.0, BOLD, MID, l.on_main) }
+    }
+    u.y += ((all.len() + 3) / 4).to_f32() * (w + 4.0)
+    if all.is_empty() { u.para("No pictures on this phone.", 14.0, REG, LEFT, l.dim) }
+    u.gap(6.0)
+    if u.button(key("at.more"), "Change what it may see", .None, u.x, u.y, u.wide, 44.0, GREY, false) { u.acts.push(.Do { what: "allow pictures", id: "" }); u.acts.push(.Again(PHONE_PICTURES)) }
+    u.gap(48.0)
+    if n > 0 {
+        u.gap(8.0)
+        let y: f32 = u.foot(key("at.bar"))
+        if u.button(key("at.done"), "Done", .None, u.x, y, u.wide, 50.0, FILLED, false) { u.acts.push(.Shut) }
+        u.gap(54.0)
+    }
+}
+
+test "files in rows" {
+    let r: Vec<(u64, u64, u64)> = cut_rows("abcdef\r\n\nxy", 4)
+    assert r.len() == 4
+    assert r[0].0 == 0 && r[0].1 == 4 && r[0].2 == 1
+    assert r[1].0 == 4 && r[1].1 == 6 && r[1].2 == 0
+    assert r[2].0 == r[2].1 && r[2].2 == 2
+    assert r[3].0 == 9 && r[3].1 == 11 && r[3].2 == 3
+}

@@ -1,0 +1,306 @@
+/// Calls from Blood into Java, through the table of functions Android hands every app. No Java and no
+/// C in between: `@indirect` calls the address in the table. References are plain `u64`s, 0 is null.
+namespace support
+
+pub extern service Jni {
+    @indirect fn find(f: u64, env: u64, name: std.ffi.CStr) -> u64;
+    @indirect fn member(f: u64, env: u64, cls: u64, name: std.ffi.CStr, sig: std.ffi.CStr) -> u64;
+    @indirect fn hand(f: u64, env: u64, o: u64) -> u64;
+    @indirect fn drop(f: u64, env: u64, o: u64);
+    @indirect fn room(f: u64, env: u64, n: i32) -> i32;
+    @indirect fn ask(f: u64, env: u64) -> u8;
+    @indirect fn thrown(f: u64, env: u64) -> u64;
+    @indirect fn tell(f: u64, env: u64);
+    @indirect fn call(f: u64, env: u64, on: u64, m: u64, @ptr args: [u64]);
+    @indirect fn call_obj(f: u64, env: u64, on: u64, m: u64, @ptr args: [u64]) -> u64;
+    @indirect fn call_int(f: u64, env: u64, on: u64, m: u64, @ptr args: [u64]) -> i32;
+    @indirect fn call_bool(f: u64, env: u64, on: u64, m: u64, @ptr args: [u64]) -> u8;
+    @indirect fn call_float(f: u64, env: u64, on: u64, m: u64, @ptr args: [u64]) -> f32;
+    @indirect fn get_int(f: u64, env: u64, on: u64, field: u64) -> i32;
+    @indirect fn get_obj(f: u64, env: u64, on: u64, field: u64) -> u64;
+    @indirect fn set_int(f: u64, env: u64, on: u64, field: u64, v: i32);
+    @indirect fn text(f: u64, env: u64, @ptr s: [u16], n: i32) -> u64;
+    @indirect fn text_len(f: u64, env: u64, s: u64) -> i32;
+    @indirect fn text_out(f: u64, env: u64, s: u64, at: i32, n: i32, @ptr mut out: [u16]);
+    @indirect fn array(f: u64, env: u64, n: i32) -> u64;
+    @indirect fn objects(f: u64, env: u64, n: i32, cls: u64, first: u64) -> u64;
+    @indirect fn object_in(f: u64, env: u64, a: u64, i: i32, o: u64);
+    @indirect fn floats_in(f: u64, env: u64, a: u64, at: i32, n: i32, @ptr v: [f32]);
+    @indirect fn bytes_in(f: u64, env: u64, a: u64, at: i32, n: i32, @ptr v: [u8]);
+    @indirect fn bytes_out(f: u64, env: u64, a: u64, at: i32, n: i32, @ptr mut v: [u8]);
+    @indirect fn attach(f: u64, vm: u64, mut env: u64, args: u64) -> i32;
+    @indirect fn detach(f: u64, vm: u64) -> i32;
+}
+
+// Places in `JNINativeInterface`, counted from 0 in jni.h.
+priv const FIND_CLASS: u64 = 6
+priv const EXCEPTION: u64 = 15
+priv const EXCEPTION_CLEAR: u64 = 17
+priv const PUSH_FRAME: u64 = 19
+priv const POP_FRAME: u64 = 20
+priv const NEW_GLOBAL: u64 = 21
+priv const DELETE_GLOBAL: u64 = 22
+priv const DELETE_LOCAL: u64 = 23
+priv const NEW_OBJECT: u64 = 30
+priv const GET_CLASS: u64 = 31
+priv const METHOD_ID: u64 = 33
+priv const CALL_OBJECT: u64 = 36
+priv const CALL_BOOL: u64 = 39
+priv const CALL_INT: u64 = 51
+priv const CALL_FLOAT: u64 = 57
+priv const CALL_VOID: u64 = 63
+priv const FIELD_ID: u64 = 94
+priv const GET_OBJECT: u64 = 95
+priv const GET_INT: u64 = 100
+priv const SET_INT: u64 = 109
+priv const STATIC_METHOD_ID: u64 = 113
+priv const STATIC_OBJECT: u64 = 116
+priv const STATIC_INT: u64 = 131
+priv const STATIC_VOID: u64 = 143
+priv const STATIC_FIELD_ID: u64 = 144
+priv const GET_STATIC_OBJECT: u64 = 145
+priv const NEW_STRING: u64 = 163
+priv const STRING_LENGTH: u64 = 164
+priv const ARRAY_LENGTH: u64 = 171
+priv const NEW_OBJECTS: u64 = 172
+priv const SET_OBJECT_IN: u64 = 174
+priv const NEW_BYTES: u64 = 176
+priv const NEW_FLOATS: u64 = 181
+priv const GET_BYTES: u64 = 200
+priv const SET_BYTES: u64 = 208
+priv const SET_FLOATS: u64 = 213
+priv const STRING_REGION: u64 = 220
+priv const EXCEPTION_CHECK: u64 = 228
+
+pub fn peek(at: u64) -> u64 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u64>(at).read() }
+pub fn poke(at: u64, v: u64) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(at).write(v) }
+
+@inline priv fn slot(env: u64, n: u64) -> u64 needs { std.Unsafe } { peek(peek(env) + n * 8) }
+
+// ── threads ─────────────────────────────────────────────────────────────────────────────────
+
+/// Lets this thread call Java, and answers its table.
+pub fn j_attach(vm: u64) -> u64 needs { Jni, std.Unsafe } {
+    let env: u64 = 0
+    let _ = Jni.attach(peek(peek(vm) + 4 * 8), vm, mut env, 0)
+    env
+}
+pub fn j_detach(vm: u64) needs { Jni, std.Unsafe } { let _ = Jni.detach(peek(peek(vm) + 5 * 8), vm) }
+
+// ── arguments ───────────────────────────────────────────────────────────────────────────────
+
+@inline pub fn jf(v: f32) -> u64 { v.to_bits().to_u64() }
+@inline pub fn ji(v: i32) -> u64 { v.to_u32().to_u64() }
+
+// ── classes and members ─────────────────────────────────────────────────────────────────────
+
+pub fn j_class(env: u64, name: std.ffi.CStr) -> u64 needs { Jni, std.Unsafe } { Jni.find(slot(env, FIND_CLASS), env, name) }
+pub fn j_class_of(env: u64, o: u64) -> u64 needs { Jni, std.Unsafe } { Jni.hand(slot(env, GET_CLASS), env, o) }
+pub fn j_method(env: u64, cls: u64, name: std.ffi.CStr, sig: std.ffi.CStr) -> u64 needs { Jni, std.Unsafe } {
+    Jni.member(slot(env, METHOD_ID), env, cls, name, sig)
+}
+pub fn j_static(env: u64, cls: u64, name: std.ffi.CStr, sig: std.ffi.CStr) -> u64 needs { Jni, std.Unsafe } {
+    Jni.member(slot(env, STATIC_METHOD_ID), env, cls, name, sig)
+}
+pub fn j_field(env: u64, cls: u64, name: std.ffi.CStr, sig: std.ffi.CStr) -> u64 needs { Jni, std.Unsafe } {
+    Jni.member(slot(env, FIELD_ID), env, cls, name, sig)
+}
+
+// ── calls ───────────────────────────────────────────────────────────────────────────────────
+
+pub fn j_new(env: u64, cls: u64, m: u64, args: [u64]) -> u64 needs { Jni, std.Unsafe } { Jni.call_obj(slot(env, NEW_OBJECT), env, cls, m, args) }
+@inline pub fn j_void(env: u64, on: u64, m: u64, args: [u64]) needs { Jni, std.Unsafe } { Jni.call(slot(env, CALL_VOID), env, on, m, args) }
+pub fn j_obj(env: u64, on: u64, m: u64, args: [u64]) -> u64 needs { Jni, std.Unsafe } { Jni.call_obj(slot(env, CALL_OBJECT), env, on, m, args) }
+pub fn j_int(env: u64, on: u64, m: u64, args: [u64]) -> i32 needs { Jni, std.Unsafe } { Jni.call_int(slot(env, CALL_INT), env, on, m, args) }
+pub fn j_float(env: u64, on: u64, m: u64, args: [u64]) -> f32 needs { Jni, std.Unsafe } { Jni.call_float(slot(env, CALL_FLOAT), env, on, m, args) }
+pub fn j_bool(env: u64, on: u64, m: u64, args: [u64]) -> bool needs { Jni, std.Unsafe } { Jni.call_bool(slot(env, CALL_BOOL), env, on, m, args) != 0 }
+pub fn j_static_obj(env: u64, cls: u64, m: u64, args: [u64]) -> u64 needs { Jni, std.Unsafe } { Jni.call_obj(slot(env, STATIC_OBJECT), env, cls, m, args) }
+pub fn j_static_int(env: u64, cls: u64, m: u64, args: [u64]) -> i32 needs { Jni, std.Unsafe } { Jni.call_int(slot(env, STATIC_INT), env, cls, m, args) }
+pub fn j_static_void(env: u64, cls: u64, m: u64, args: [u64]) needs { Jni, std.Unsafe } { Jni.call(slot(env, STATIC_VOID), env, cls, m, args) }
+pub fn j_get_int(env: u64, on: u64, field: u64) -> i32 needs { Jni, std.Unsafe } { Jni.get_int(slot(env, GET_INT), env, on, field) }
+pub fn j_set_int(env: u64, on: u64, field: u64, v: i32) needs { Jni, std.Unsafe } { Jni.set_int(slot(env, SET_INT), env, on, field, v) }
+
+// By name, for things done once in a while.
+
+pub fn j_do(env: u64, on: u64, name: std.ffi.CStr, sig: std.ffi.CStr, args: [u64]) needs { Jni, std.Unsafe } {
+    let c: u64 = j_class_of(env, on)
+    j_void(env, on, j_method(env, c, name, sig), args)
+    j_drop(env, c)
+}
+pub fn j_get(env: u64, on: u64, name: std.ffi.CStr, sig: std.ffi.CStr, args: [u64]) -> u64 needs { Jni, std.Unsafe } {
+    let c: u64 = j_class_of(env, on)
+    let r: u64 = j_obj(env, on, j_method(env, c, name, sig), args)
+    j_drop(env, c)
+    r
+}
+pub fn j_num(env: u64, on: u64, name: std.ffi.CStr, sig: std.ffi.CStr, args: [u64]) -> i32 needs { Jni, std.Unsafe } {
+    let c: u64 = j_class_of(env, on)
+    let r: i32 = j_int(env, on, j_method(env, c, name, sig), args)
+    j_drop(env, c)
+    r
+}
+pub fn j_yes(env: u64, on: u64, name: std.ffi.CStr, sig: std.ffi.CStr, args: [u64]) -> bool needs { Jni, std.Unsafe } {
+    let c: u64 = j_class_of(env, on)
+    let r: bool = j_bool(env, on, j_method(env, c, name, sig), args)
+    j_drop(env, c)
+    r
+}
+pub fn j_make(env: u64, cls: std.ffi.CStr, sig: std.ffi.CStr, args: [u64]) -> u64 needs { Jni, std.Unsafe } {
+    let c: u64 = j_class(env, cls)
+    let r: u64 = j_new(env, c, j_method(env, c, c"<init>", sig), args)
+    j_drop(env, c)
+    r
+}
+/// A static method that answers an object.
+pub fn j_of(env: u64, cls: std.ffi.CStr, name: std.ffi.CStr, sig: std.ffi.CStr, args: [u64]) -> u64 needs { Jni, std.Unsafe } {
+    let c: u64 = j_class(env, cls)
+    let r: u64 = j_static_obj(env, c, j_static(env, c, name, sig), args)
+    j_drop(env, c)
+    r
+}
+/// A static field that holds an object.
+pub fn j_const(env: u64, cls: std.ffi.CStr, name: std.ffi.CStr, sig: std.ffi.CStr) -> u64 needs { Jni, std.Unsafe } {
+    let c: u64 = j_class(env, cls)
+    let f: u64 = Jni.member(slot(env, STATIC_FIELD_ID), env, c, name, sig)
+    let r: u64 = Jni.get_obj(slot(env, GET_STATIC_OBJECT), env, c, f)
+    j_drop(env, c)
+    r
+}
+pub fn j_set(env: u64, on: u64, name: std.ffi.CStr, v: i32) needs { Jni, std.Unsafe } {
+    let c: u64 = j_class_of(env, on)
+    j_set_int(env, on, j_field(env, c, name, c"I"), v)
+    j_drop(env, c)
+}
+pub fn j_read(env: u64, on: u64, name: std.ffi.CStr) -> i32 needs { Jni, std.Unsafe } {
+    let c: u64 = j_class_of(env, on)
+    let r: i32 = j_get_int(env, on, j_field(env, c, name, c"I"))
+    j_drop(env, c)
+    r
+}
+
+// ── references and trouble ──────────────────────────────────────────────────────────────────
+
+/// Keeps an object past the callback it came in, and drops the short-lived reference.
+pub fn j_keep(env: u64, o: u64) -> u64 needs { Jni, std.Unsafe } {
+    if o == 0 { return 0 }
+    let g: u64 = Jni.hand(slot(env, NEW_GLOBAL), env, o)
+    j_drop(env, o)
+    g
+}
+pub fn j_let_go(env: u64, o: u64) needs { Jni, std.Unsafe } { if o != 0 { Jni.drop(slot(env, DELETE_GLOBAL), env, o) } }
+pub fn j_drop(env: u64, o: u64) needs { Jni, std.Unsafe } { if o != 0 { Jni.drop(slot(env, DELETE_LOCAL), env, o) } }
+/// Every object found between `j_enter` and `j_leave` is let go at the end.
+pub fn j_enter(env: u64) needs { Jni, std.Unsafe } { let _ = Jni.room(slot(env, PUSH_FRAME), env, 96) }
+pub fn j_leave(env: u64) needs { Jni, std.Unsafe } { let _ = Jni.hand(slot(env, POP_FRAME), env, 0) }
+
+/// Whether Java threw something, which is cleared: no call may follow one before that.
+pub fn j_threw(env: u64) -> bool needs { Jni, std.Unsafe } {
+    if Jni.ask(slot(env, EXCEPTION_CHECK), env) == 0 { return false }
+    Jni.tell(slot(env, EXCEPTION_CLEAR), env)
+    true
+}
+/// What Java threw, as text, or nothing.
+pub fn j_trouble(env: u64) -> str needs { Jni, std.Unsafe } {
+    if Jni.ask(slot(env, EXCEPTION_CHECK), env) == 0 { return "" }
+    let e: u64 = Jni.thrown(slot(env, EXCEPTION), env)
+    Jni.tell(slot(env, EXCEPTION_CLEAR), env)
+    let s: u64 = j_get(env, e, c"toString", c"()Ljava/lang/String;", [0])
+    if j_threw(env) { return "something went wrong" }
+    let r: str = j_str(env, s)
+    j_drop(env, s)
+    j_drop(env, e)
+    if r.is_empty() { "something went wrong" } else { r }
+}
+
+// ── text and bytes: Java's text is UTF-16, ours UTF-8 ───────────────────────────────────────
+
+pub fn j_text(env: u64, s: str) -> u64 needs { Jni, std.Unsafe } {
+    let u: Vec<u16> = utf16(s)
+    let n: i32 = u.len().to_i32()
+    if n == 0 { u.push(0) }
+    Jni.text(slot(env, NEW_STRING), env, u, n)
+}
+
+pub fn j_str(env: u64, s: u64) -> str needs { Jni, std.Unsafe } {
+    if s == 0 { return "" }
+    let n: i32 = Jni.text_len(slot(env, STRING_LENGTH), env, s)
+    if n <= 0 { return "" }
+    let u: Vec<u16> = Vec.filled(n.to_u64(), 0u16)
+    Jni.text_out(slot(env, STRING_REGION), env, s, 0, n, mut u)
+    utf8(u)
+}
+
+pub fn utf16(s: str) -> Vec<u16> {
+    let out: Vec<u16> = Vec.with_capacity(s.len() + 1)
+    let i: u64 = 0
+    let n: u64 = s.len()
+    while i < n {
+        let b: u8 = s.byte(i)
+        if b < 128 { out.push(b.to_u16()); i += 1; continue }
+        let d: std.text.Decoded = std.text.decode_char(s, i)
+        let c: u32 = d.c
+        if c < 0x10000 { out.push(c.to_u16()) } else {
+            out.push((0xD800 + ((c - 0x10000) >> 10)).to_u16())
+            out.push((0xDC00 + ((c - 0x10000) & 0x3FF)).to_u16())
+        }
+        i += d.len
+    }
+    out
+}
+
+pub fn utf8(u: [u16]) -> str {
+    let out: str = std.text.with_capacity(u.len() + 8)
+    let i: u64 = 0
+    while i < u.len() {
+        let c: u32 = u[i].to_u32()
+        i += 1
+        if c >= 0xD800 && c < 0xDC00 && i < u.len() && u[i] >= 0xDC00 && u[i] < 0xE000 {
+            c = 0x10000 + ((c - 0xD800) << 10) + (u[i].to_u32() - 0xDC00)
+            i += 1
+        } else if c >= 0xD800 && c < 0xE000 { c = 0xFFFD }
+        std.text.push_scalar(mut out, c)
+    }
+    out
+}
+
+pub fn j_floats(env: u64, v: [f32]) -> u64 needs { Jni, std.Unsafe } {
+    let a: u64 = Jni.array(slot(env, NEW_FLOATS), env, v.len().to_i32())
+    if a != 0 { Jni.floats_in(slot(env, SET_FLOATS), env, a, 0, v.len().to_i32(), v) }
+    a
+}
+pub fn j_room(env: u64, n: i32) -> u64 needs { Jni, std.Unsafe } { Jni.array(slot(env, NEW_BYTES), env, n) }
+pub fn j_bytes(env: u64, v: [u8]) -> u64 needs { Jni, std.Unsafe } {
+    let a: u64 = j_room(env, v.len().to_i32())
+    if a != 0 && v.len() > 0 { Jni.bytes_in(slot(env, SET_BYTES), env, a, 0, v.len().to_i32(), v) }
+    a
+}
+/// Adds the first `n` bytes of a Java array to `out`.
+pub fn j_take(env: u64, a: u64, n: i32, mut out: Vec<u8>) needs { Jni, std.Unsafe } {
+    if n <= 0 { return }
+    let v: Vec<u8> = Vec.filled(n.to_u64(), 0u8)
+    Jni.bytes_out(slot(env, GET_BYTES), env, a, 0, n, mut v)
+    out.append_copy(v)
+}
+pub fn j_len(env: u64, a: u64) -> i32 needs { Jni, std.Unsafe } { if a == 0 { 0 } else { Jni.text_len(slot(env, ARRAY_LENGTH), env, a) } }
+pub fn j_all(env: u64, a: u64) -> Vec<u8> needs { Jni, std.Unsafe } {
+    let out: Vec<u8> = []
+    j_take(env, a, j_len(env, a), mut out)
+    out
+}
+/// A Java array of texts.
+pub fn j_texts(env: u64, v: Vec<str>) -> u64 needs { Jni, std.Unsafe } {
+    let c: u64 = j_class(env, c"java/lang/String")
+    let a: u64 = Jni.objects(slot(env, NEW_OBJECTS), env, v.len().to_i32(), c, 0)
+    for i in 0..v.len() {
+        let t: u64 = j_text(env, v[i])
+        Jni.object_in(slot(env, SET_OBJECT_IN), env, a, i.to_i32(), t)
+        j_drop(env, t)
+    }
+    a
+}
+
+/// Whether something was thrown and still waits. Only `j_threw` and `j_trouble` clear it.
+pub fn j_waits(env: u64) -> bool needs { Jni, std.Unsafe } { Jni.ask(slot(env, EXCEPTION_CHECK), env) != 0 }
+/// Sets a yes-or-no field.
+pub fn j_flag(env: u64, on: u64, field: u64, v: i32) needs { Jni, std.Unsafe } { Jni.set_int(slot(env, SET_BOOL), env, on, field, v) }
+priv const SET_BOOL: u64 = 105

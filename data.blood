@@ -1,0 +1,120 @@
+/// What the backend said, by address, and who's asking.
+namespace support
+
+/// One answer of the backend. `v` is the last good one, and stays while a newer one is on its way.
+pub struct Doc {
+    path: str
+    v: J
+    /// When `v` came, in seconds since the phone started. 0: never.
+    at: f64
+    /// The request that's on its way, or 0.
+    busy: u64
+    stale: bool
+    status: i64
+    bad: str
+    tries: u64
+    /// Not before this.
+    next: f64
+    /// The frame that last needed it.
+    seen: u64
+    /// Goes up with every new answer.
+    rev: u64
+}
+
+/// A message on its way to the backend, shown in the conversation already.
+pub struct Sending { key: str, ticket: str, text: str, mode: str, at: f64, bad: str, path: str, body: str, id: str,
+    /// Pictures still on the phone, and the backend's names for those it has.
+    pics: Vec<str>, done: Vec<str>,
+    /// The change to the ticket that follows once the message is there.
+    then: str }
+
+pub struct Data {
+    docs: Vec<Doc>
+    me: J
+    perms: u64
+    /// Our number among the staff, 0 until the backend said it.
+    user: i64
+    /// The names of the changes on their way.
+    busy: Vec<str>
+    sending: Vec<Sending>
+    /// What Frost is doing in a ticket right now, by ticket, and when it said so.
+    steps: Map<str, str>
+    /// Pictures by address: the phone's own number for each, its size, and whether it's still coming.
+    photos: Vec<Photo>
+    live: bool
+    /// When the live connection is tried again.
+    retry: f64
+    env: str
+    none: J
+}
+
+pub struct Photo { url: str, id: u64, ref: u64, w: f32, h: f32, bad: bool, seen: u64, at: f64 }
+
+pub const P_ADMIN: u64 = 0
+pub const P_ORDERS: u64 = 11
+pub const P_VIEW: u64 = 17
+pub const P_MANAGE: u64 = 18
+pub const P_RULES: u64 = 19
+pub const P_ASSIGN: u64 = 20
+pub const P_DEV: u64 = 21
+pub const P_REPORTS: u64 = 24
+pub const P_ISSUES: u64 = 26
+
+pub fn Data.new() -> Data {
+    Data { docs: [], me: json_nil(), perms: 0, user: 0, busy: [], sending: [], steps: Map.new<str, str>(), photos: [], live: false, retry: 0.0, env: "", none: json_nil() }
+}
+
+pub fn Data.can(d: Data, bit: u64) -> bool { (d.perms & 1) != 0 || (d.perms >> bit) & 1 == 1 }
+/// Reads support tickets at all. Whoever manages can.
+pub fn Data.views(d: Data) -> bool { d.can(P_VIEW) || d.can(P_MANAGE) }
+/// Only a maintainer: sees what was escalated to them.
+pub fn Data.dev_only(d: Data) -> bool { d.can(P_DEV) && !d.views() }
+pub fn Data.allowed(d: Data) -> bool { d.views() || d.can(P_DEV) || d.can(P_ISSUES) }
+pub fn Data.name(d: Data) -> view str { d.me.s("username") }
+pub fn Data.is_me(d: Data, id: i64, name: str) -> bool { if id != 0 && d.user != 0 { return id == d.user }; !name.is_empty() && ascii_same(name, d.name()) }
+
+pub fn Data.find(d: Data, path: str) -> Option<u64> { for i in 0..d.docs.len() { if d.docs[i].path == path { return .Some(i) } }; .None }
+/// The last good answer for an address.
+pub fn Data.doc(d: Data, path: str) -> view J { if d.find(path) is .Some(i) { return d.docs[i].v }; d.none }
+pub fn Data.has(d: Data, path: str) -> bool { if d.find(path) is .Some(i) { d.docs[i].at > 0.0 } else { false } }
+/// What went wrong, when there's nothing to show instead.
+pub fn Data.bad(d: Data, path: str) -> view str { if d.find(path) is .Some(i) { if d.docs[i].at == 0.0 && d.docs[i].busy == 0 { return d.docs[i].bad } }; d.none.blank }
+pub fn Data.loading(d: Data, path: str) -> bool { if d.find(path) is .Some(i) { d.docs[i].busy != 0 } else { false } }
+pub fn Data.sent(d: Data, key: str) -> bool { for k in d.busy { if k == key { return true } }; false }
+/// Some of these start with this.
+pub fn Data.sent_any(d: Data, start: str) -> bool { for k in d.busy { if k.starts_with(start) { return true } }; false }
+
+pub fn Data.spoil(mut d: Data, start: str) { for i in 0..d.docs.len() { if d.docs[i].path.starts_with(start) { d.docs[i].stale = true; d.docs[i].tries = 0; d.docs[i].next = 0.0 } } }
+
+/// Lists come bare or as `{items, next}`.
+pub fn J.items(v: J) -> view Vec<J> { if v.kind == LIST { return v.kids }; v.l("items") }
+
+pub fn ticket_path(id: str, part: str) -> str { "/tickets/$id$part" }
+pub fn full(path: str) -> str { if path.starts_with("/v1/") || path.starts_with("http") { path.clone() } else { "/v1/admin/support$path" } }
+
+/// `?a=b&c=d` of the pairs that say something.
+pub fn query(pairs: [str]) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    while i + 1 < pairs.len() {
+        if !pairs[i + 1].is_empty() { out.push(if out.is_empty() { "?" } else { "&" }); out.push(pairs[i]); out.push("="); out.push(enc(pairs[i + 1])) }
+        i += 2
+    }
+    out
+}
+
+pub fn enc(s: str) -> str {
+    let out: str = ""
+    for i in 0..s.len() {
+        let c: u32 = s.byte(i).to_u32()
+        if c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c == 45 || c == 46 || c == 95 || c == 126 { out.push(letter_text(c)) }
+        else { out.push("%"); out.push(big16(c >> 4)); out.push(big16(c & 15)) }
+    }
+    out
+}
+priv fn big16(d: u32) -> str { letter_text(if d < 10 { 48 + d } else { 55 + d }) }
+
+test "addresses" {
+    assert enc("a b/ü") == "a%20b%2F%C3%BC"
+    assert query(["a", "1", "b", "", "c", "x y"]) == "?a=1&c=x%20y"
+}

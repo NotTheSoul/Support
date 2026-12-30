@@ -1,0 +1,4 @@
+/// Nothing runs on a desktop but the tests. The app starts in `host.blood`.
+namespace support
+
+pub fn main() -> u8 { 0 }

@@ -1,0 +1,616 @@
+/// What's broken, and who works on it: incidents, crashes, issues and test builds.
+namespace support
+
+pub fn incident_tone(s: str) -> u8 { match s { "active" => NOTE, "fixed" => GOOD, _ => PLAIN } }
+
+/// Words with commas between, or lines, as a list for the backend.
+pub fn cut_list(s: str, gap: str) -> Vec<str> { let out: Vec<str> = []; for x in s.split(gap) { let t: str = x.trim(); if !t.is_empty() { out.push(move t) } }; out }
+/// `["a","b"]` with one of them added or taken out.
+pub fn flip_in(list: str, x: str) -> str { let v: Vec<str> = []; let had: bool = false; for y in texts(list) { if y == x { had = true } else { v.push(y.clone()) } }; if !had { v.push(x.clone()) }; quotes(v) }
+pub fn in_list(list: str, x: str) -> bool { for y in texts(list) { if y == x { return true } }; false }
+
+// ── incidents ───────────────────────────────────────────────────────────────────────────────
+
+pub fn page_incidents(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    u.bar("Incidents", "", 40.0)
+    let edits: bool = d.can(P_MANAGE)
+    if edits { if u.knob(key("in.add"), I_PLUS, u.w - 34.0, u.top + 30.0, 20.0, 22.0, 0, u.look.ink) { u.forget("inc."); u.go("incident edit", "") } }
+    u.column()
+    u.y = u.from
+    let tab: str = u.pick("in.tab", "active")
+    if u.chips("in.tab", ["active", "fixed", "closed"], ["Active", "Fixed", "Closed"], tab) is .Some(x) { u.set("in.tab", x) }
+    u.from = u.y + 8.0
+    u.begin(p.key)
+    if tab == "active" {
+        u.need("/agent/incident-candidates", 90.0)
+        for c in d.doc("/agent/incident-candidates").items() {
+            if c.has("resolved_at") { continue }
+            let id: str = c.o("id")
+            let n: i64 = c.l("ticket_ids").len().to_i64()
+            if u.banner(key_s("cand", id), "Maybe an incident", "${c.s("summary")} (${count(n, "ticket", "tickets")}, ${ago(iso(c.o("created_at")), u.now)})", I_SPARKLES, FROST, "Look", false) { u.sheet("candidate", id) }
+            u.gap(8.0)
+        }
+    }
+    let path: str = "/incidents?status=$tab"
+    if u.waits(d, path, 45.0, 5, 62.0) {
+        let all: view Vec<J> = d.doc(path).items()
+        for i in 0..all.len() {
+            let x: view J = all[i]
+            let sub: str = "${count(x.n("ticket_count"), "ticket", "tickets")} · ${ago(iso(x.o("created_at")), u.now)}"
+            if tab == "active" && x.n("unresolved_count") > 0 { sub = "${x.n("unresolved_count")} open of ${count(x.n("ticket_count"), "ticket", "tickets")} · ${ago(iso(x.o("created_at")), u.now)}" }
+            if x.b("outage") { sub.push(" · Outage") }
+            if x.b("show_banner") { sub.push(" · Banner on") }
+            if u.row(key_s("inc", x.o("id")), Row { title: x.o("title"), sub, icon: .Some(I_TRIANGLE_ALERT), tone: if x.b("outage") && tab == "active" { BAD } else { incident_tone(tab) } }, i, all.len()) { u.go("incident", x.o("id")) }
+        }
+        if all.is_empty() { u.nothing(I_CIRCLE_CHECK, match tab { "active" => "Nothing is on fire", "fixed" => "Nothing here", _ => "Nothing here" }, if tab == "active" { "An outage or a known problem goes here, so that its tickets are answered together." } else { "" }, GOOD) }
+    }
+    u.end()
+}
+
+pub fn sheet_candidate(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    u.sheet_title("Maybe an incident", "Frost thinks these tickets are about the same thing.")
+    for c in d.doc("/agent/incident-candidates").items() {
+        if c.s("id") != id { continue }
+        u.para(c.o("summary"), 15.0, REG, LEFT, u.look.ink)
+        u.gap(10.0)
+        let n: u64 = c.l("ticket_ids").len()
+        for i in 0..n { if u.row(key_s("cd", c.l("ticket_ids")[i].text), Row { title: "#${if i < c.l("numbers").len() { c.l("numbers")[i].text.clone() } else { "?" }}", icon: .Some(I_MESSAGE_SQUARE) }, i, n) { u.acts.push(.Shut); u.go("ticket", c.l("ticket_ids")[i].text) } }
+        u.gap(12.0)
+        let w: f32 = (u.wide - 8.0) / 2.0
+        if u.button(key("cd.no"), "Dismiss", .None, u.x, u.y, w, 50.0, GREY, d.sent("cand:$id")) { u.ask("cand:$id", "DELETE", "/agent/incident-candidates/$id", "", "Dismissed", "shut", "/agent/incident-candidates") }
+        if u.button(key("cd.yes"), "New incident", .None, u.x + w + 8.0, u.y, w, 50.0, FILLED, false) {
+            u.forget("inc.")
+            u.set("inc.title", c.o("summary"))
+            let ids: Vec<str> = []
+            for t in c.l("ticket_ids") { ids.push(t.text.clone()) }
+            u.set("inc.tickets", quotes(ids))
+            u.set("inc.cand", id)
+            u.acts.push(.Shut)
+            u.go("incident edit", "")
+        }
+        u.gap(54.0)
+        return
+    }
+    u.para("It was dealt with already.", 14.0, REG, LEFT, u.look.dim)
+}
+
+/// Thin bars side by side, the highest one named.
+pub fn Ui.columns(mut u: Ui, id: str, values: Vec<f64>, left: str, right: str, name: str) needs { Canvas } {
+    let l: Look = u.look
+    let n: u64 = values.len()
+    if n < 2 { return }
+    let top: f64 = 0.0
+    let best: u64 = 0
+    for i in 0..n { if values[i] > top { top = values[i]; best = i } }
+    let y: f32 = u.y
+    u.y += 118.0
+    if !u.sees(y, 118.0) || top <= 0.0 { return }
+    Canvas.rect(u.x, y, u.wide, 118.0, 22.0, l.card)
+    let (x, w) = (u.x + 16.0, u.wide - 32.0)
+    let gap: f32 = if n > 40 { 1.0 } else { 2.0 }
+    let bw: f32 = std.num.min(24.0, (w - gap * (n - 1).to_f32()) / n.to_f32())
+    let step: f32 = (w - bw) / (n - 1).to_f32()
+    // Pressing a bar names that one instead.
+    if u.tap(key_s("cols", id), u.x, y, u.wide, 118.0) { u.set("cols:$id", "${std.num.clamp(((u.f.at_x - x + step / 2.0) / step).to_i64(), 0, n.to_i64() - 1)}") }
+    let at: u64 = if u.get("cols:$id").is_empty() { best } else { std.num.min(n - 1, number(u.get("cols:$id")).to_u64()) }
+    for i in 0..n {
+        let h: f32 = if values[i] <= 0.0 { 1.0 } else { std.num.max(3.0, (values[i] / top).to_f32() * 52.0) }
+        let r: f32 = std.num.min(4.0, bw / 2.0)
+        Canvas.corners(x + step * i.to_f32(), y + 90.0 - h, bw, h, r, r, 0.0, 0.0, if i == at { l.main } else { mix(l.card, l.main, 0.45) })
+    }
+    u.mid(if values[at] == std.f64.floor(values[at]) { "${values[at].to_i64()}$name" } else { "${money(values[at])}$name" }, std.num.clamp(x + step * at.to_f32() + bw / 2.0, x + 24.0, x + w - 24.0), y + 24.0, 12.5, SEMI, MID, l.ink)
+    u.mid(left, x, y + 104.0, 11.0, REG, LEFT, l.dim)
+    u.mid(right, x + w, y + 104.0, 11.0, REG, RIGHT, l.dim)
+}
+/// `$1.20`
+pub fn money(v: f64) -> str { let c: i64 = std.f64.round(v * 100.0).to_i64(); "$$${c / 100}.${two(c % 100)}" }
+
+pub fn page_incident(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    let l: Look = u.look
+    let id: str = p.id.clone()
+    let path: str = "/incidents/$id"
+    let x: view J = d.doc(path)
+    u.bar("Incident", "", 40.0)
+    let edits: bool = d.can(P_MANAGE) && d.has(path)
+    if edits { if u.knob(key("in.edit"), I_PENCIL, u.w - 34.0, u.top + 30.0, 20.0, 20.0, 0, l.ink) { u.forget("inc."); u.go("incident edit", id) } }
+    u.begin(p.key)
+    if u.waits(d, path, 45.0, 4, 78.0) {
+        let state: str = x.o("status")
+        u.para(x.o("title"), 22.0, BOLD, LEFT, l.ink)
+        u.gap(10.0)
+        let at: f32 = u.x
+        at += u.badge(capital(state), at, u.y + 10.0, incident_tone(state), .None) + 6.0
+        if x.b("outage") { at += u.badge("Outage", at, u.y + 10.0, BAD, .None) + 6.0 }
+        if x.b("show_banner") { let _ = u.badge("Banner on", at, u.y + 10.0, INFO, .None) }
+        u.gap(32.0)
+        if state == "active" && x.has("overflow_until") {
+            let o: f64 = iso(x.o("overflow_until"))
+            if o > u.now { let _ = u.banner(key("in.over"), "Overflow credits are on", "Frost uses the overflow organization for these tickets for another ${until(o, u.now)}.", I_ZAP, FROST, "", false) }
+            else if u.banner(key("in.over"), "Overflow credits lapsed", "Frost can't use the overflow organization for these tickets until an administrator confirms it again.", I_ZAP, NOTE, if d.can(P_ADMIN) { "Confirm" } else { "" }, d.sent("over:$id")) { u.ask("over:$id", "POST", "/incidents/$id/overflow/confirm", "", "Confirmed for 24 hours", "", "/incidents") }
+            u.gap(8.0)
+        }
+        u.title("What players read")
+        let said: str = if state != "active" && x.has("fix_message") { x.o("fix_message") } else { x.o("public_message") }
+        let b: u64 = u.lay(key(said), said, u.wide - 32.0, 15.0, REG, true)
+        let h: f32 = u.blocks[b].h + 28.0
+        Canvas.rect(u.x, u.y, u.wide, h, 22.0, l.card)
+        u.block(b, u.x + 16.0, u.y + 14.0, LEFT, l.ink)
+        u.gap(h)
+        let per: Vec<f64> = []
+        for v in x.l("hourly") { per.push(number(v.text)) }
+        if per.len() > 1 { u.title("New tickets per hour"); u.columns("in$id", per, "${per.len()} h ago", "Now", "") }
+        let (names, values) = (Vec.new<str>(), Vec.new<str>())
+        if x.has("project_id") { u.need("/projects", 600.0); names.push("Project"); values.push(d.project(x.o("project_id"))) }
+        names.push("Started"); values.push("${date_time(iso(x.o("created_at")))}${if x.has("created_by_name") { " by ${x.s("created_by_name")}" } else { "" }}")
+        if x.has("fixed_at") { names.push("Fixed"); values.push(date_time(iso(x.o("fixed_at")))) }
+        if x.has("fixed_in_version") { names.push("Fixed in"); values.push(x.o("fixed_in_version")) }
+        let kw: str = x.join("match.keywords", ", ")
+        if !kw.is_empty() { names.push("Words"); values.push(kw) }
+        let sg: str = x.join("match.log_signatures", ", ")
+        if !sg.is_empty() { names.push("In logs"); values.push(sg) }
+        u.title("About it")
+        u.facts("in.f", names, values)
+        u.gap(8.0)
+        if x.has("github_issue_url") { if u.row(key("in.gh"), Row { title: "GitHub issue", sub: x.o("github_issue_url"), icon: .Some(I_CIRCLE_DOT), tone: GOOD }, 0, 1) { u.acts.push(.Open(x.o("github_issue_url"))) }; u.gap(4.0) }
+        if x.has("status_url") { if u.row(key("in.su"), Row { title: "Status page", sub: x.o("status_url"), icon: .Some(I_GLOBE) }, 0, 1) { u.acts.push(.Open(x.o("status_url"))) }; u.gap(4.0) }
+        if edits && state != "closed" {
+            u.gap(8.0)
+            let w: f32 = (u.wide - 8.0) / 2.0
+            if state == "active" { if u.button(key("in.fix"), "Mark fixed", .Some(I_CIRCLE_CHECK), u.x, u.y, w, 50.0, FILLED, false) { u.sheet("incident fix", id) } }
+            if u.button(key("in.close"), "Close", .None, if state == "active" { u.x + w + 8.0 } else { u.x }, u.y, if state == "active" { w } else { u.wide }, 50.0, GREY, false) { u.sheet("incident close", id) }
+            u.gap(54.0)
+        }
+        let ts: view Vec<J> = x.l("tickets")
+        if !ts.is_empty() { u.title("Tickets"); for i in 0..ts.len() { u.ticket_row(d, ts[i], i, ts.len(), "") } }
+    }
+    u.end()
+}
+
+pub fn sheet_incident_fix(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    let x: view J = d.doc("/incidents/$id")
+    let n: i64 = x.n("unresolved_count")
+    u.sheet_title("Mark as fixed", if n > 0 { "The players of ${count(n, "open ticket", "open tickets")} are told." } else { "" })
+    u.field("ifx.text", "What they're told", "It's fixed. Restart the game and it should work.", 0)
+    u.gap(8.0)
+    let ours: bool = x.has("project_id")
+    if ours { u.field("ifx.version", "Fixed in version (optional)", "1.4.32", 1) }
+    let mod_: bool = false
+    for p in d.doc("/projects").items() { if p.s("id") == x.s("project_id") { mod_ = p.s("release_source") == "oneclient_bundles" } }
+    if mod_ { u.gap(8.0); u.field("ifx.mod", "Mod", "The mod's id", 1) }
+    let (t, v, m) = (u.typed("ifx.text"), u.typed("ifx.version"), u.typed("ifx.mod"))
+    if u.finish("Mark fixed", FILLED, !t.is_empty() && (!mod_ || v.is_empty() || !m.is_empty()), d.sent("inc:$id")) {
+        let b: Vec<str> = ["fix_message", quote(t)]
+        if ours && !v.is_empty() { b.push("version"); b.push(quote(v)); if mod_ { b.push("mod_id"); b.push(quote(m)) } }
+        u.ask("inc:$id", "POST", "/incidents/$id/fix", obj(b.view_of()), "Marked as fixed", "shut", "/incidents /tickets /feed")
+        u.forget("ifx.")
+    }
+}
+pub fn sheet_incident_close(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    let x: view J = d.doc("/incidents/$id")
+    u.sheet_title("Close this incident?", if x.s("status") == "active" { "Nobody is told. If the problem is gone, mark it as fixed instead, so that its players hear about it." } else { "It moves to Closed. Nobody is told." })
+    if u.finish("Close", FILLED, true, d.sent("inc:$id")) { u.ask("inc:$id", "PUT", "/incidents/$id", "{\"status\":\"closed\"}", "Incident closed", "shut", "/incidents /tickets /feed") }
+}
+
+/// Categories, words and log lines: what an incident or a rule looks for. The names start with `at`.
+pub fn Ui.match_fields(mut u: Ui, at: str) needs { Canvas } {
+    u.title("Categories")
+    let (names, words, on) = (Vec.new<str>(), Vec.new<str>(), Vec.new<bool>())
+    let list: str = u.get("${at}cats").to_owned()
+    for c in CATEGORIES { names.push(c.clone()); words.push(category_label(c)); on.push(in_list(list, c)) }
+    if u.tags("${at}cat", names.view_of(), words.view_of(), on.view_of()) is .Some(x) { u.set("${at}cats", flip_in(list, x)) }
+    u.gap(10.0)
+    u.field("${at}words", "Words, with commas between", "cape, cloak", 1)
+    u.gap(8.0)
+    u.field("${at}sigs", "In logs, one a line", "java.lang.NullPointerException", 0)
+}
+pub fn Ui.fill_match(mut u: Ui, at: str, id: str, x: J) {
+    let cats: Vec<str> = []
+    for c in x.l("match.categories") { cats.push(c.text.clone()) }
+    u.fill("${at}cats", id, quotes(cats))
+    u.fill("${at}words", id, x.join("match.keywords", ", "))
+    u.fill("${at}sigs", id, x.join("match.log_signatures", "\n"))
+}
+/// What those fields hold, in the backend's words. Keeps what this form doesn't show.
+pub fn Ui.match_text(u: Ui, at: str, first_only: bool, was: J) -> str {
+    let mods: Vec<str> = []
+    for m in was.l("match.log_mods") { mods.push(m.text.clone()) }
+    obj(["categories", if u.get("${at}cats").is_empty() { "[]" } else { u.get("${at}cats").to_owned() }, "keywords", quotes(cut_list(u.get("${at}words"), ",")), "log_signatures", quotes(cut_list(u.get("${at}sigs"), "\n")), "log_mods", quotes(mods), "first_message_only", if first_only { "true" } else { "false" }])
+}
+
+pub fn page_incident_edit(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    let id: str = p.id.clone()
+    let new: bool = id.is_empty()
+    let x: view J = d.doc("/incidents/$id")
+    u.bar(if new { "New incident" } else { "Edit incident" }, "", 0.0)
+    u.begin(p.key)
+    if !new && !u.waits(d, "/incidents/$id", 600.0, 3, 70.0) { u.end(); return }
+    if !new {
+        u.fill("inc.title", id, x.o("title")); u.fill("inc.text", id, x.o("public_message")); u.fill("inc.url", id, x.o("status_url")); u.fill("inc.gh", id, x.o("github_issue_url"))
+        u.fill("inc.banner", id, if x.b("show_banner") { "1" } else { "" }); u.fill("inc.outage", id, if x.b("outage") { "1" } else { "" }); u.fill("inc.project", id, x.o("project_id"))
+        u.fill_match("inc.m.", id, x)
+    }
+    let ts: Vec<str> = texts(u.get("inc.tickets"))
+    if !u.get("inc.ticket").is_empty() { ts.push(u.get("inc.ticket").to_owned()) }
+    if new && !ts.is_empty() { u.para("${count(ts.len().to_i64(), "ticket", "tickets")} will be added to it.", 13.0, REG, LEFT, u.look.dim); u.gap(8.0) }
+    u.field("inc.title", "Title", "Capes load slowly", 1); u.gap(8.0)
+    u.field("inc.text", "What players read", "We know about this and are working on it.", 0)
+    u.need("/projects", 600.0)
+    let (names, words, on) = (Vec.new<str>(), Vec.new<str>(), Vec.new<bool>())
+    let at: str = u.get("inc.project").to_owned()
+    for q in d.doc("/projects").items() { if q.b("archived") { continue }; names.push(q.o("id")); words.push(q.o("name")); on.push(q.s("id") == at) }
+    u.title("Project")
+    if u.tags("inc.pr", names.view_of(), words.view_of(), on.view_of()) is .Some(y) { u.set("inc.project", if y == at { "" } else { y }) }
+    u.gap(12.0)
+    if u.switch(key("inc.b"), "Show a banner", "In the launcher and on Discord, while it's active.", .Some(I_FLAG), u.on("inc.banner"), false, 0, 2) { u.flip("inc.banner") }
+    if u.switch(key("inc.o"), "Outage", "Something is down for everyone.", .Some(I_CLOUD_OFF), u.on("inc.outage"), false, 1, 2) { u.flip("inc.outage") }
+    u.title("Add new tickets by themselves")
+    u.para("Tickets that match one of these join the incident and get its message.", 13.0, REG, LEFT, u.look.dim)
+    u.match_fields("inc.m.")
+    u.title("Links")
+    u.field("inc.url", "Status page (optional)", "https://", 1); u.gap(8.0)
+    u.field("inc.gh", "GitHub issue (optional)", "https://github.com/", 1)
+    let links: bool = true
+    for k in ["inc.url", "inc.gh"] { let s: str = u.typed(k); if !s.is_empty() && !s.starts_with("https://") { links = false } }
+    if !links { u.gap(6.0); u.para("Links start with https://.", 12.5, REG, LEFT, u.look.on_bad) }
+    let k: str = "inc:$id"
+    if u.save("incident", if new { "Start the incident" } else { "Save" }, FILLED, links && !u.typed("inc.title").is_empty() && !u.typed("inc.text").is_empty(), d.sent(k)) {
+        let b: Vec<str> = ["title", quote(u.typed("inc.title")), "public_message", quote(u.typed("inc.text")), "project_id", if at.is_empty() { "null" } else { quote(at) }, "show_banner", if u.on("inc.banner") { "true" } else { "false" }, "outage", if u.on("inc.outage") { "true" } else { "false" }]
+        for q in ["status_url", "github_issue_url"] { let s: str = u.typed(if q == "status_url" { "inc.url" } else { "inc.gh" }); b.push(q.clone()); b.push(if s.is_empty() { "null" } else { quote(s) }) }
+        b.push("match"); b.push(u.match_text("inc.m.", !new && x.b("match.first_message_only"), x))
+        if new { b.push("ticket_ids"); b.push(quotes(ts)) }
+        u.ask(k, if new { "POST" } else { "PUT" }, if new { "/incidents" } else { "/incidents/$id" }, obj(b.view_of()), if new { "Incident started" } else { "Saved" }, if new { "incident made" } else { "back" }, "/incidents /tickets /feed /agent/incident-candidates")
+    }
+    u.end()
+}
+
+// ── crashes ─────────────────────────────────────────────────────────────────────────────────
+
+/// `java.lang.NullPointerException: ..` without its package.
+priv fn short_crash(s: str) -> str {
+    let end: u64 = s.len()
+    for i in 0..s.len() { if s.byte(i) == 58 { end = i; break } }
+    let from: u64 = 0
+    for i in 0..end { if s.byte(i) == 46 { from = i + 1 } }
+    s[from..].clone()
+}
+priv fn project_tags(mut u: Ui, d: Data, name: str) needs { Canvas } {
+    let at: str = u.get(name).to_owned()
+    u.need("/projects", 600.0)
+    let names: Vec<str> = [""]
+    let words: Vec<str> = ["Every project"]
+    for q in d.doc("/projects").items() { if !q.b("archived") { names.push(q.o("id")); words.push(q.o("name")) } }
+    if u.chips(name, names.view_of(), words.view_of(), at) is .Some(x) { u.set(name, x) }
+}
+
+pub fn page_crashes(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    u.bar("Crashes", "", 0.0)
+    u.column()
+    u.y = u.from
+    let tab: str = u.pick("cr.tab", "none")
+    let path: str = "/crashes${query([if tab == "all" { "" } else { "issue" }, tab.clone(), if u.get("cr.project").is_empty() { "" } else { "project" }, u.get("cr.project").to_owned()])}"
+    let c: view J = d.doc(path)
+    let w: Vec<str> = []
+    for k in ["no_issue", "linked", "ignored", "all"] { let s: str = match k { "no_issue" => "No issue", _ => capital(k) }; w.push(if c.has("counts.$k") && c.n("counts.$k") > 0 { "$s ${c.n("counts.$k")}" } else { s }) }
+    if u.chips("cr.tab", ["none", "linked", "ignored", "all"], w.view_of(), tab) is .Some(x) { u.set("cr.tab", x) }
+    u.gap(6.0)
+    project_tags(mut u, d, "cr.project")
+    u.from = u.y + 8.0
+    u.begin(p.key)
+    if u.waits(d, path, 60.0, 7, 62.0) {
+        let pages: Vec<str> = u.paged(d, path)
+        let n: u64 = 0
+        for q in pages { n += d.doc(q).items().len() }
+        let i: u64 = 0
+        for q in pages {
+            for x in d.doc(q).items() {
+                let sub: str = "${if x.s("top_frame").is_empty() { "" } else { "${x.s("top_frame")} · " }}${x.n("tickets_7d")} this week, ${count(x.n("players"), "player", "players")}"
+                if x.b("came_back") { sub = "Came back after being ignored · $sub" }
+                if u.row(key_s("cr", x.o("fingerprint")), Row { title: short_crash(x.s("exception")), sub, icon: .Some(if x.has("ignored_at") { I_EYE_OFF } else if x.has("issue") { I_CIRCLE_DOT } else { I_BUG }), tone: if x.has("issue") { issue_tone(x.o("issue.state")) } else if x.b("came_back") || x.n("tickets_7d") > 4 { BAD } else { NOTE } }, i, n) { u.go("crash", x.o("fingerprint")) }
+                i += 1
+            }
+        }
+        if n == 0 { u.nothing(I_CIRCLE_CHECK, "No crashes here", "Crashes in the logs players send are grouped here by what broke.", GOOD) } else { u.show_more(d, pages) }
+    }
+    u.end()
+}
+
+pub fn page_crash(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    let l: Look = u.look
+    let id: str = p.id.clone()
+    let path: str = "/crashes/${enc(id)}"
+    let x: view J = d.doc(path)
+    u.bar("Crash", "", 0.0)
+    u.begin(p.key)
+    if u.waits(d, path, 60.0, 4, 78.0) {
+        u.para(x.o("item.exception"), 17.0, BOLD, LEFT, l.ink)
+        u.gap(12.0)
+        let all: str = x.join("item.frames", "\n")
+        if !all.is_empty() {
+            let b: u64 = u.lay(key(all), all, u.wide - 28.0, 11.5, MONO_, false)
+            let h: f32 = u.blocks[b].h + 24.0
+            Canvas.rect(u.x, u.y, u.wide, h, 18.0, l.card)
+            u.block(b, u.x + 14.0, u.y + 12.0, LEFT, l.dim)
+            if u.tap(key("cr.copy"), u.x, u.y, u.wide, h) { u.acts.push(.Copy("${x.s("item.exception")}\n$all")) }
+            u.gap(h)
+        }
+        let (names, values) = (Vec.new<str>(), Vec.new<str>())
+        if x.has("item.project_id") { u.need("/projects", 600.0); names.push("Project"); values.push(d.project(x.o("item.project_id"))) }
+        names.push("Tickets"); values.push("${x.n("item.tickets_7d")} this week, ${x.n("item.tickets_30d")} in 30 days")
+        names.push("Players"); values.push("${x.n("item.players")}")
+        for k in ["project", "minecraft", "loader"] {
+            let v: view J = x.sub("item.versions").sub(k)
+            if !x.has("item.versions.$k") || v.keys.is_empty() { continue }
+            let s: str = ""
+            for i in 0..std.num.min(6, v.keys.len()) { if i > 0 { s.push(", ") }; s.push(v.keys[i]); s.push(" (${v.kids[i].text})") }
+            names.push(match k { "project" => "Versions", _ => capital(k) }); values.push(move s)
+        }
+        names.push("First seen"); values.push(date_time(iso(x.o("item.first_seen_at"))))
+        names.push("Last seen"); values.push(ago(iso(x.o("item.last_seen_at")), u.now))
+        if x.has("item.ignored_at") { names.push("Ignored"); values.push("${ago(iso(x.o("item.ignored_at")), u.now)}${if x.has("item.ignored_by.username") { " by ${x.s("item.ignored_by.username")}" } else { "" }}, ${count(x.n("item.tickets_since_ignored"), "ticket", "tickets")} since") }
+        u.title("About it")
+        u.facts("cr.f", names, values)
+        u.title("Issue")
+        if x.has("item.issue") {
+            let y: view J = x.sub("item.issue")
+            if u.row(key("cr.issue"), Row { title: y.o("title"), sub: "${y.s("repo")}${if y.has("number") { " #${y.n("number")}" } else { "" }} · ${issue_state(y.o("state"))}", icon: .Some(I_CIRCLE_DOT), tone: issue_tone(y.o("state")) }, 0, 1) { u.go("issue", y.o("id")) }
+        } else if d.can(P_MANAGE) || d.can(P_DEV) { if u.row(key("cr.link"), Row { title: "Link an issue", sub: "Its tickets are linked too.", icon: .Some(I_LINK) }, 0, 1) { u.sheet("crash issue", id) } }
+        if d.can(P_MANAGE) || d.can(P_DEV) {
+            let off: bool = x.has("item.ignored_at")
+            if u.save("ignore", if off { "Stop ignoring" } else { "Ignore this crash" }, GREY, true, d.sent("crash:$id")) { u.ask("crash:$id", if off { "DELETE" } else { "PUT" }, "$path/ignore", "", if off { "No longer ignored" } else { "Ignored" }, "", "/crashes") }
+        }
+        let ts: view Vec<J> = x.l("newest_tickets")
+        if !ts.is_empty() {
+            u.title("Newest tickets")
+            for i in 0..ts.len() { if u.row(key_s("cr.t", ts[i].o("id")), Row { title: title_of(ts[i]), sub: "#${ts[i].n("number")} · ${status_label(ts[i].o("status"))} · ${ago(iso(ts[i].o("created_at")), u.now)}", icon: .Some(I_MESSAGE_SQUARE), tone: status_tone(ts[i].o("status")) }, i, ts.len()) { u.go("ticket", ts[i].o("id")) } }
+        }
+    }
+    u.end()
+}
+
+pub fn sheet_crash_issue(mut u: Ui, d: Data, fp: str) needs { Canvas } {
+    u.sheet_title("Link an issue", "")
+    u.search("ci.q", "Title or #number")
+    u.gap(8.0)
+    let q: str = u.typed("ci.q").lower()
+    if q.starts_with("#") { q = q[1..].clone() }
+    if !u.waits(d, "/issues", 60.0, 5, 62.0) { return }
+    let shown: Vec<u64> = []
+    let all: view Vec<J> = d.doc("/issues").items()
+    for i in 0..all.len() { if all[i].s("state") != "draft" && (q.is_empty() || all[i].s("title").lower().contains(q) || all[i].s("number") == q) && shown.len() < 25 { shown.push(i) } }
+    for i in 0..shown.len() {
+        let y: view J = all[shown[i]]
+        if u.row(key_s("ci", y.o("id")), Row { title: y.o("title"), sub: "${y.s("repo")} #${y.n("number")} · ${issue_state(y.o("state"))}", icon: .Some(I_CIRCLE_DOT), tone: issue_tone(y.o("state")), arrow: false, busy: d.sent("crash:$fp") }, i, shown.len()) { u.ask("crash:$fp", "POST", "/crashes/${enc(fp)}/link", obj(["issue_id", quote(y.o("id"))]), "Linked", "shut", "/crashes /issues /tickets") }
+    }
+    if shown.is_empty() { u.para("No issue like that.", 14.0, REG, LEFT, u.look.dim) }
+}
+
+// ── issues ──────────────────────────────────────────────────────────────────────────────────
+
+priv fn wants_word(x: J) -> str {
+    let k: str = x.o("kind")
+    match k {
+        "fixed_version" => "Which version fixed this?", "duplicate_of" => "Which issue is it a duplicate of?", "github_purge" => "Remove a player's data from GitHub",
+        "scan_data_removal" => "Remove a player's data from the scan tool", "incident_fix" => "Is this incident fixed?", _ => capital(plain(k)),
+    }
+}
+priv fn draft_word(s: str) -> str { match s { "mode" => "Waits for a person to file it", "cap" => "Today's limit was reached", "github_error" => "GitHub didn't take it", _ => "Not filed yet" } }
+
+pub fn page_issues(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    u.bar("Issues", "", 0.0)
+    u.column()
+    u.y = u.from
+    u.need("/needs-you", 90.0)
+    let asked: i64 = d.doc("/needs-you").items().len().to_i64()
+    let tab: str = u.pick("iss.tab", "open")
+    if u.chips("iss.tab", ["open", "draft", "you", "closed", "all"], ["Open", "Drafts", if asked > 0 { "Needs you $asked" } else { "Needs you" }, "Closed", "All"], tab) is .Some(x) { u.set("iss.tab", x) }
+    if tab != "you" { u.gap(8.0); u.search("iss.q", "Title or #number"); u.gap(2.0) }
+    u.from = u.y + 8.0
+    u.begin(p.key)
+    if tab == "you" {
+        if u.waits(d, "/needs-you", 90.0, 4, 62.0) {
+            let all: view Vec<J> = d.doc("/needs-you").items()
+            for i in 0..all.len() {
+                let x: view J = all[i]
+                let about: str = if x.has("issue.title") { "${x.s("issue.repo")}${if x.has("issue.number") { " #${x.n("issue.number")}" } else { "" }} · ${x.s("issue.title")}" } else if x.has("data.minecraft_name") { x.o("data.minecraft_name") } else { d.project(x.o("project_id")) }
+                if u.row(key_s("ny", x.o("id")), Row { title: wants_word(x), sub: "${if about.is_empty() { "" } else { "$about · " }}${ago(iso(x.o("asked_at")), u.now)}", icon: .Some(I_HAND), tone: NOTE }, i, all.len()) { u.sheet("needs you", x.o("id")) }
+            }
+            if all.is_empty() { u.nothing(I_CIRCLE_CHECK, "Nothing waits for you", "Questions only a person can answer show up here, like which version fixed an issue.", GOOD) }
+        }
+        u.end()
+        return
+    }
+    if u.waits(d, "/issues", 60.0, 7, 62.0) {
+        let q: str = u.typed("iss.q").lower()
+        if q.starts_with("#") { q = q[1..].clone() }
+        let all: view Vec<J> = d.doc("/issues").items()
+        let shown: Vec<u64> = []
+        for i in 0..all.len() {
+            let x: view J = all[i]
+            let st: view str = x.s("state")
+            let there: bool = match tab { "open" => st == "open", "draft" => st == "draft", "closed" => st.starts_with("closed"), _ => true }
+            if there && (q.is_empty() || x.s("title").lower().contains(q) || x.s("number") == q || x.s("repo").lower().contains(q)) { shown.push(i) }
+        }
+        let most: u64 = std.num.min(shown.len(), 60 + 60 * number(u.get("iss.more")).to_u64())
+        for i in 0..most {
+            let x: view J = all[shown[i]]
+            let sub: str = "${x.s("repo")}${if x.has("number") { " #${x.n("number")}" } else { "" }} · ${if x.n("ticket_count") > 0 { "${count(x.n("ticket_count"), "ticket", "tickets")} · " } else { "" }}${if x.s("state") == "draft" { draft_word(x.o("draft_reason")) } else { issue_state(x.o("state")) }}"
+            if u.row(key_s("iss", x.o("id")), Row { title: x.o("title"), sub, icon: .Some(if x.s("state") == "draft" { I_CIRCLE_DOT_DASHED } else { I_CIRCLE_DOT }), tone: issue_tone(x.o("state")) }, i, most) { u.go("issue", x.o("id")) }
+        }
+        if shown.is_empty() { u.nothing(I_CIRCLE_DOT, "No issues here", if q.is_empty() { "File one from a ticket's menu, under GitHub issue." } else { "Nothing matches \"$q\"." }, INFO) }
+        if most < shown.len() { u.gap(10.0); if u.button(key("iss.more"), "Show more", .None, u.x + u.wide / 2.0 - 80.0, u.y, 160.0, 42.0, GREY, false) { u.set("iss.more", "${number(u.get("iss.more")).to_u64() + 1}") }; u.gap(44.0) }
+    }
+    u.end()
+}
+
+pub fn sheet_needs_you(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    for x in d.doc("/needs-you").items() {
+        if x.s("id") != id { continue }
+        let kind: str = x.o("kind")
+        let is: str = x.o("issue_id")
+        u.sheet_title(wants_word(x), if x.has("issue.title") { "${x.s("issue.title")} (${x.s("issue.repo")}${if x.has("issue.number") { " #${x.n("issue.number")}" } else { "" }})" } else { "" })
+        if kind == "fixed_version" {
+            u.fill("ny.version", id, x.o("suggested_version"))
+            u.field("ny.version", "Version", "1.4.32", 1)
+            u.gap(8.0)
+            u.field("ny.mod", "Mod (only for OneClient bundles)", "The mod's id", 1)
+            u.gap(6.0)
+            u.para("Its players are told once that version reaches them.", 12.5, REG, LEFT, u.look.dim)
+            if u.finish("Save", FILLED, !u.typed("ny.version").is_empty(), d.sent("ny:$id")) {
+                let b: Vec<str> = ["fixed_in_version", quote(u.typed("ny.version"))]
+                if !u.typed("ny.mod").is_empty() { b.push("mod_id"); b.push(quote(u.typed("ny.mod"))) }
+                u.ask("ny:$id", "PUT", "/issues/$is", obj(b.view_of()), "Saved", "shut", "/issues /needs-you /tickets")
+            }
+        } else if kind == "duplicate_of" {
+            u.fill("ny.repo", id, x.o("issue.repo"))
+            u.field("ny.repo", "Repository", "Polyfrost/OneConfig", 1)
+            u.gap(8.0)
+            u.field("ny.number", "Issue number", "123", 2)
+            let n: i64 = number(u.typed("ny.number")).to_i64()
+            if u.finish("Save", FILLED, n > 0 && u.typed("ny.repo").contains("/"), d.sent("ny:$id")) { u.ask("ny:$id", "PUT", "/issues/$is", obj(["duplicate_of", obj(["repo", quote(u.typed("ny.repo")), "number", "$n"])]), "Saved", "shut", "/issues /needs-you /tickets") }
+        } else {
+            if x.has("data.minecraft_name") || x.has("data.discord_user_id") { u.facts("ny.f", ["Minecraft", "Discord ID"], [x.o("data.minecraft_name"), x.o("data.discord_user_id")]); u.gap(8.0) }
+            u.para(match kind { "github_purge" => "Ask GitHub to remove what the issue's history still shows about this player, then mark it as done.", "scan_data_removal" => "Remove what the scan tool keeps about this player, then mark it as done.", _ => "Check whether the version is out. Mark the incident as fixed if it is." }, 14.0, REG, LEFT, u.look.ink)
+            if x.has("incident_id") { u.gap(8.0); if u.row(key("ny.in"), Row { title: "Open the incident", icon: .Some(I_TRIANGLE_ALERT), tone: NOTE }, 0, 1) { u.acts.push(.Shut); u.go("incident", x.o("incident_id")) } }
+            if x.has("issue.url") { u.gap(8.0); if u.row(key("ny.gh"), Row { title: "Open on GitHub", icon: .Some(I_EXTERNAL_LINK) }, 0, 1) { u.acts.push(.Open(x.o("issue.url"))) } }
+            let mine_: bool = d.can(P_ADMIN)
+            if !mine_ { u.gap(8.0); u.para("Only administrators can mark this as done.", 12.5, REG, LEFT, u.look.dim) }
+            if u.finish("Mark as done", FILLED, mine_, d.sent("ny:$id")) { u.ask("ny:$id", "POST", "/needs-you/$id/done", "", "Done", "shut", "/needs-you") }
+        }
+        return
+    }
+    u.sheet_title("Done already", "Somebody else answered this.")
+}
+
+const ISSUE_FIELDS: [str; 6] = ["title", "summary", "steps", "expected", "actual", "versions"]
+const ISSUE_WORDS: [str; 6] = ["Title", "Summary", "Steps, one a line", "Expected", "Actual", "Versions"]
+
+pub fn page_issue(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    let l: Look = u.look
+    let id: str = p.id.clone()
+    u.bar("Issue", "", 0.0)
+    u.begin(p.key)
+    if u.waits(d, "/issues", 60.0, 5, 70.0) {
+        let all: view Vec<J> = d.doc("/issues").items()
+        let at: Option<u64> = .None
+        for i in 0..all.len() { if all[i].s("id") == id { at = .Some(i) } }
+        let .Some(i) = at else { u.nothing(I_CIRCLE_DOT, "This issue is gone", "It was deleted, or you can't see it.", PLAIN); u.end(); return }
+        let x: view J = all[i]
+        let draft: bool = x.s("state") == "draft"
+        let edits: bool = d.can(P_MANAGE) || d.can(P_DEV)
+        u.para(x.o("title"), 21.0, BOLD, LEFT, l.ink)
+        u.gap(10.0)
+        let bx: f32 = u.x + u.badge(issue_state(x.o("state")), u.x, u.y + 10.0, issue_tone(x.o("state")), .None) + 8.0
+        let _ = u.line("${x.s("repo")}${if x.has("number") { " #${x.n("number")}" } else { "" }}", bx, u.y + 10.0, u.x + u.wide - bx, 13.0, REG, l.dim)
+        u.gap(30.0)
+        if x.has("url") { if u.row(key("is.gh"), Row { title: "Open on GitHub", sub: if x.has("pr_url") { "A pull request is ${plain(x.o("pr_state"))}" } else { "" }, icon: .Some(I_EXTERNAL_LINK) }, 0, 1) { u.acts.push(.Open(x.o("url"))) } }
+        if draft { let _ = u.banner(key("is.why"), "Draft", "${draft_word(x.o("draft_reason"))}. Check that it names no player, ID or server address, then file it.", I_CIRCLE_DOT_DASHED, NOTE, "", false) }
+        if draft && edits {
+            u.gap(10.0)
+            for k in 0..6u64 {
+                let f: str = ISSUE_FIELDS[k].clone()
+                let name: str = "id.$f"
+                u.fill(name, id, if f == "steps" { x.join("fields.steps", "\n") } else { x.o("fields.$f") })
+                u.field(name, ISSUE_WORDS[k], "", if k == 0 { 1 } else { 0 })
+                u.gap(8.0)
+            }
+            let ok: bool = true
+            for f in ISSUE_FIELDS { if u.typed("id.$f").is_empty() { ok = false } }
+            let same: bool = true
+            for f in ISSUE_FIELDS { let was: str = if f == "steps" { x.join("fields.steps", "\n") } else { x.o("fields.$f") }; if u.typed("id.$f") != was.trim() { same = false } }
+            let w: f32 = (u.wide - 8.0) / 2.0
+            u.gap(6.0)
+            if u.button(key("is.drop"), "Discard", .None, u.x, u.y, w, 50.0, DANGER_SOFT, false) { u.sheet("issue drop", id) }
+            if same { if u.button(key("is.file"), "File on GitHub", .None, u.x + w + 8.0, u.y, w, 50.0, if ok { FILLED } else { OFF }, d.sent("iss:$id")) { u.ask("iss:$id", "POST", "/issues/$id/file", "", "Filed", "", "/issues /tickets") } }
+            else if u.button(key("is.save"), "Save changes", .None, u.x + w + 8.0, u.y, w, 50.0, if ok { FILLED } else { OFF }, d.sent("iss:$id")) {
+                let to: J = x.sub("fields").twin()
+                for f in ISSUE_FIELDS { to.set(f, if f == "steps" { parsed(quotes(cut_list(u.get("id.steps"), "\n"))) } else { json_say(u.typed("id.$f")) }) }
+                u.ask("iss:$id", "PUT", "/issues/$id", obj(["fields", to.write()]), "Saved", "", "/issues")
+            }
+            u.gap(54.0)
+        } else {
+            let (names, values) = (Vec.new<str>(), Vec.new<str>())
+            for k in 1..6u64 { let s: str = if k == 2 { x.join("fields.steps", "\n") } else { x.o("fields.${ISSUE_FIELDS[k]}") }; if !s.is_empty() { names.push(if k == 2 { "Steps" } else { ISSUE_WORDS[k].clone() }); values.push(move s) } }
+            if x.has("filed_at") { names.push("Filed"); values.push(date_time(iso(x.o("filed_at")))) }
+            if x.has("fixed_in_version") { names.push("Fixed in"); values.push(x.o("fixed_in_version")) }
+            u.title("About it")
+            u.facts("is.f", names, values)
+        }
+        let ids: view Vec<J> = x.l("ticket_ids")
+        let nums: view Vec<J> = x.l("ticket_numbers")
+        if !ids.is_empty() {
+            u.title(count(ids.len().to_i64(), "Linked ticket", "Linked tickets"))
+            let n: u64 = std.num.min(ids.len(), 40)
+            for j in 0..n { if u.row(key_s("is.t", ids[j].text), Row { title: if j < nums.len() { "Ticket #${nums[j].text}" } else { "Ticket" }, icon: .Some(I_MESSAGE_SQUARE) }, j, n) { u.go("ticket", ids[j].text) } }
+        } else if x.n("ticket_count") > 0 { u.title("Tickets"); u.para("${count(x.n("ticket_count"), "ticket", "tickets")}: ${x.join("ticket_numbers", ", ")}", 14.0, REG, LEFT, l.dim) }
+    }
+    u.end()
+}
+pub fn sheet_issue_drop(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    u.sheet_title("Discard this draft?", "Its tickets stay, but no longer point to it.")
+    if u.finish("Discard", DANGER, true, d.sent("iss:$id")) { u.ask("iss:$id", "DELETE", "/issues/$id", "", "Draft discarded", "back", "/issues /tickets") }
+}
+
+// ── test builds ─────────────────────────────────────────────────────────────────────────────
+
+priv fn build_word(b: J, now: f64) -> (str, u8) {
+    if b.b("bad") { return ("Marked bad", BAD) }
+    if b.has("released_at") { return ("Released", INFO) }
+    if iso(b.o("expires_at")) < now { return ("Expired", PLAIN) }
+    if b.n("results.still_broken") + b.n("results.new_problem") > 0 || b.s("report") == "still_broken" { return ("Still broken", BAD) }
+    if b.n("results.fixed") > 0 || b.s("report") == "fixed" { return ("Fixed it", GOOD) }
+    if !b.has("sent_at") { return ("Not sent yet", NOTE) }
+    ("Waiting", NOTE)
+}
+
+pub fn page_builds(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    u.bar("Test builds", "Sent from the dashboard", 0.0)
+    u.column()
+    u.y = u.from
+    let tab: str = u.pick("tb.tab", "wait")
+    if u.chips("tb.tab", ["wait", "all"], ["Waiting", "All"], tab) is .Some(x) { u.set("tb.tab", x) }
+    u.from = u.y + 8.0
+    u.begin(p.key)
+    let path: str = if tab == "wait" { "/test-builds?outstanding=true" } else { "/test-builds" }
+    if u.waits(d, path, 60.0, 6, 62.0) {
+        let all: view Vec<J> = d.doc(path).items()
+        let n: u64 = std.num.min(all.len(), 100)
+        for i in 0..n {
+            let b: view J = all[i]
+            let (w, tone) = build_word(b, u.now)
+            let who: str = if b.n("batch_tickets") > 1 { "${b.n("batch_tickets")} players" } else { b.o("contact_name") }
+            if u.row(key_s("tb", b.o("id")), Row { title: b.o("label"), sub: "$w · ${if who.is_empty() { "" } else { "$who · " }}${if b.has("project_name") { "${b.s("project_name")} · " } else { "" }}${ago(iso(b.o("created_at")), u.now)}", icon: .Some(I_PACKAGE), tone }, i, n) { u.sheet("build", b.o("id")) }
+        }
+        if n == 0 { u.nothing(I_PACKAGE, if tab == "wait" { "No build waits for an answer" } else { "No test builds yet" }, "Send one to a player from the dashboard: Android's file picker can't be reached from here.", INFO) }
+    }
+    u.end()
+}
+
+pub fn sheet_build(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    for q in ["/test-builds?outstanding=true", "/test-builds"] {
+        for b in d.doc(q).items() {
+            if b.s("id") != id { continue }
+            let (w, _) = build_word(b, u.now)
+            u.sheet_title(b.o("label"), w)
+            let (names, values) = (Vec.new<str>(), Vec.new<str>())
+            names.push("File"); values.push("${b.s("file_name")} (${size_text(b.n("size_bytes"))})")
+            if b.has("target_version") { names.push("Meant for"); values.push(b.o("target_version")) }
+            if b.has("uploaded_by_name") { names.push("Sent by"); values.push(b.o("uploaded_by_name")) }
+            names.push("Created"); values.push(date_time(iso(b.o("created_at"))))
+            names.push("Expires"); values.push(date_time(iso(b.o("expires_at"))))
+            if b.has("results") { names.push("Answers"); values.push("${b.n("results.fixed")} fixed, ${b.n("results.still_broken")} still broken, ${b.n("results.new_problem")} with a new problem, ${b.n("results.no_answer")} without an answer") }
+            if b.has("last_word.text") { names.push("Last word"); values.push("${if b.has("last_word.name") { "${b.s("last_word.name")}: " } else { "" }}${b.s("last_word.text")}") }
+            for i in b.l("installs") { names.push(if i.s("contact_name").is_empty() { "Player" } else { i.o("contact_name") }); values.push("${capital(plain(i.o("action")))}${if i.has("reason") { " (${plain(i.o("reason"))})" } else { "" }}, ${ago(iso(i.o("updated_at")), u.now)}") }
+            if b.b("bad") && b.has("bad_reason") { names.push("Bad because"); values.push(b.o("bad_reason")) }
+            u.facts("tb.f", names, values)
+            u.gap(8.0)
+            if u.row(key("tb.t"), Row { title: if b.n("ticket_number") > 0 { "Ticket #${b.n("ticket_number")}" } else { "Open the ticket" }, icon: .Some(I_MESSAGE_SQUARE) }, 0, 1) { u.acts.push(.Shut); u.go("ticket", b.o("ticket_id")) }
+            if !b.b("bad") && !b.has("released_at") {
+                u.title("Something's wrong with it?")
+                u.field("tb.why", "Why it's bad", "It doesn't start", 1)
+                if u.finish("Mark as bad", DANGER, !u.typed("tb.why").is_empty(), d.sent("tb:$id")) { u.ask("tb:$id", "PUT", "/test-builds/$id", obj(["bad", "true", "bad_reason", quote(u.typed("tb.why"))]), "Marked as bad", "shut", "/test-builds /tickets"); u.set("tb.why", "") }
+            }
+            return
+        }
+    }
+    u.sheet_title("This build is gone", "")
+}

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="name">Support</string>
+    <!-- Where the app talks to. The mock build of tools/apk.sh points these at a made-up server. -->
+    <string name="server">https://plus.polyfrost.org</string>
+    <bool name="plain">false</bool>
+</resources>
