@@ -18,21 +18,20 @@ jobs:
     name: Assemble optimized release APK
     runs-on: ubuntu-latest
     timeout-minutes: 25
-
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      signing: ${{ steps.assemble.outputs.signing }}
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v6
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
+      - uses: android-actions/setup-android@v4
         with:
           packages: "platform-tools"
           accept-android-sdk-licenses: true
@@ -46,58 +45,100 @@ jobs:
             chmod +x gradlew
             echo "command=./gradlew" >> "$GITHUB_OUTPUT"
           else
-            echo "::notice::No complete Gradle wrapper found. Using Gradle 9.3.1."
             echo "command=gradle" >> "$GITHUB_OUTPUT"
             echo "version=9.3.1" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v6
+      - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: ${{ steps.gradle.outputs.version }}
 
-      - name: Prepare signing keystore
-        id: signing
-        shell: bash
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          if [[ -n "$KEYSTORE_BASE64" && -n "$STORE_PASSWORD" && -n "$KEY_PASSWORD" ]]; then
-            echo "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
-            echo "store_password=$STORE_PASSWORD" >> "$GITHUB_OUTPUT"
-            echo "key_password=$KEY_PASSWORD" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::No release keystore secrets set; signing R8 release APK with a local dev upload key."
-            keytool -genkeypair -noprompt \
-              -keystore my-upload-key.jks \
-              -storepass android \
-              -alias upload \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Dev Soul Support,O=Soul,C=US"
-            echo "store_password=android" >> "$GITHUB_OUTPUT"
-            echo "key_password=android" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Build optimized release APK
+      - name: Sign and build release APK
+        id: assemble
         shell: bash
         env:
           GRADLE_CMD: ${{ steps.gradle.outputs.command }}
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
-          STORE_PASSWORD: ${{ steps.signing.outputs.store_password }}
-          KEY_PASSWORD: ${{ steps.signing.outputs.key_password }}
+          KEYSTORE_BASE64: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && secrets.KEYSTORE_BASE64 || '' }}
+          STORE_PASSWORD: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && secrets.STORE_PASSWORD || '' }}
+          KEY_PASSWORD: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && secrets.KEY_PASSWORD || '' }}
         run: |
-          "$GRADLE_CMD" :app:assembleRelease \
-            --no-daemon --stacktrace --console=plain
+          set -euo pipefail
+          umask 077
+          trap 'rm -f -- "$KEYSTORE_PATH"' EXIT
+          if [[ -n "$KEYSTORE_BASE64" && -n "$STORE_PASSWORD" && -n "$KEY_PASSWORD" ]]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+            echo "signing=Signed with the configured keystore." >> "$GITHUB_OUTPUT"
+          elif [[ -z "$KEYSTORE_BASE64$STORE_PASSWORD$KEY_PASSWORD" ]]; then
+            echo "::warning::Using a temporary signing key."
+            echo "signing=Temporary signing key. Updating from another build may require uninstalling the app, which can erase local data." >> "$GITHUB_OUTPUT"
+            export STORE_PASSWORD=android KEY_PASSWORD=android
+            keytool -genkeypair -noprompt -keystore "$KEYSTORE_PATH" \
+              -storepass android -alias upload -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Dev Soul Support,O=Soul,C=US"
+          else
+            echo "::error::Incomplete signing secrets. Set KEYSTORE_BASE64, STORE_PASSWORD and KEY_PASSWORD together."
+            exit 1
+          fi
+          unset KEYSTORE_BASE64
+          "$GRADLE_CMD" :app:assembleRelease --no-daemon --stacktrace --console=plain
+
+      - name: Verify and prepare APK
+        shell: bash
+        run: |
+          shopt -s globstar nullglob
+          apks=(app/build/outputs/apk/**/release/*.apk)
+          if (( ${#apks[@]} != 1 )); then
+            echo "::error::Expected one release APK, found ${#apks[@]}. Check flavors and ABI splits."
+            exit 1
+          fi
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          "$signer" verify "${apks[0]}"
+          mkdir -p dist
+          cp "${apks[0]}" dist/dev-soul-support.apk
 
       - name: Upload release APK artifact
+        id: upload
         uses: actions/upload-artifact@v7
         with:
-          name: dev-soul-support-release-apk
-          path: app/build/outputs/apk/**/release/*.apk
+          name: dev-soul-support-release-apk-${{ github.run_attempt }}
+          path: dist/dev-soul-support.apk
           if-no-files-found: error
           retention-days: 30
+
+  publish:
+    name: Publish latest APK to GitHub Releases
+    needs: build
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: dev-soul-support-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          path: dist
+
+      - name: Create release and attach APK
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNING_NOTE: ${{ needs.build.outputs.signing }}
+        run: |
+          set -euo pipefail
+          head_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)
+          if [[ "$head_sha" != "$GITHUB_SHA" ]]; then
+            echo "::notice::Skipping publication because the branch has moved on."
+            exit 0
+          fi
+          tag="apk-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          gh release create "$tag" dist/dev-soul-support.apk \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
+            --title "Dev Soul Support • Build #$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" \
+            --notes "Built from $GITHUB_REF_NAME at $GITHUB_SHA. $SIGNING_NOTE"
+          echo "[Download latest APK]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest/download/dev-soul-support.apk)" >> "$GITHUB_STEP_SUMMARY"
