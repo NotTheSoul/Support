@@ -1,0 +1,637 @@
+/// What the screens are made of: cards, rows, chips, buttons, fields. A screen is drawn from top to
+/// bottom every time something changed, and what it wants done lands in `acts`.
+namespace support
+
+pub enum Act {
+    /// Opens a page over this one.
+    Go { page: str, id: str },
+    /// Goes to one of the four main pages.
+    Tab(str),
+    Back,
+    Sheet { name: str, id: str },
+    Shut,
+    Send(Ask),
+    /// Loads again whatever starts with this.
+    Again(str),
+    Open(str),
+    Copy(str),
+    Share(str),
+    Focus(str),
+    Blur,
+    Say(str),
+    /// Settings changed and want keeping.
+    Keep,
+    SignIn(bool),
+    SignOut,
+    Stop,
+    /// `parts`: where it is or what's in it, its name, its type.
+    File { ready: bool, parts: Vec<str> },
+    /// Anything that needs more of the app than a page can see.
+    Do { what: str, id: str },
+}
+
+/// A change to send to the backend.
+pub struct Ask {
+    /// Its name while it's on its way, so its button can show that. The same one isn't sent twice.
+    key: str
+    method: str
+    path: str
+    body: str
+    /// What to say when it worked.
+    note: str = ""
+    /// What to do then: `back`, `shut`, or something `App.after` knows.
+    then: str = ""
+    /// Whatever starts with one of these is loaded again.
+    stale: Vec<str> = []
+}
+
+pub struct Need { path: str, age: f64 }
+
+pub struct Ui {
+    look: Look
+    /// The preset and own colours, as kept.
+    theme: J
+    night: bool
+    w: f32
+    h: f32
+    top: f32
+    bottom: f32
+    left: f32
+    right: f32
+    ime: f32
+    /// The time of this frame, how long the last one took, and the clock on the wall.
+    t: f64
+    dt: f32
+    now: f64
+    frame: u64
+    moving: bool
+    /// Off while drawing what lies under a sheet.
+    live: bool
+    spots: Vec<Spot>
+    cut: Cut
+    cuts: Vec<Cut>
+    rolls: Vec<Roll>
+    eases: Vec<Ease>
+    f: Finger
+    blocks: Vec<Block>
+    /// 1 a tap, 2 a firmer one.
+    buzz: u64
+    pulled: u64
+    /// It was pulled to load again, and that isn't done yet.
+    again: bool
+    shut_due: u64
+    acts: Vec<Act>
+    needs: Vec<Need>
+    /// What's chosen and typed on every page, by name.
+    form: Map<str, str>
+    focus: str
+    /// Where the focused field is, and whether the keyboard's own text box covers it yet.
+    seat: EditBox
+    seated: bool
+    covered: bool
+    tall: f32
+    /// Which thing scrolls the page being drawn, and the column its content goes down in.
+    page: u64
+    x: f32
+    y: f32
+    wide: f32
+    y0: f32
+    from: f32
+    till: f32
+    /// The pictures this frame drew or would have.
+    wants: Vec<str>
+    /// When something was last typed.
+    typed_at: f64
+    talk: Talk
+    reader: Reader
+}
+
+pub fn Ui.new() -> Ui {
+    Ui {
+        look: look_of(json_nil(), true), theme: json_nil(), night: true, w: 0.0, h: 0.0, top: 0.0, bottom: 0.0, left: 0.0, right: 0.0, ime: 0.0, t: 0.0, dt: 0.016, now: 0.0, frame: 1, moving: false, live: true,
+        spots: [], cut: Cut { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, cuts: [], rolls: [], eases: [], f: Finger.new(), blocks: [],
+        buzz: 0, pulled: 0, again: false, shut_due: 0, acts: [], needs: [], form: Map.new<str, str>(), focus: "", seat: seat_none(), seated: false, covered: false, tall: 0.0,
+        page: 0, x: 0.0, y: 0.0, wide: 0.0, y0: 0.0, from: 0.0, till: 0.0,
+        wants: [], typed_at: 0.0, talk: Talk { ticket: "", rev: 0, lines: [] }, reader: no_reader(),
+    }
+}
+
+pub fn seat_none() -> EditBox { EditBox { x: 0.0, y: 0.0, w: 0.0, h: 0.0, size: 0.0, line: 0.0, kind: 0, text: "", hint: "", at: 0, ink: 0, dim: 0 } }
+
+// ── what's chosen and typed ─────────────────────────────────────────────────────────────────
+
+pub fn Ui.get(u: Ui, name: str) -> view str { if u.form.get_view(name) is .Some(s) { return s }; u.seat.hint[0..0] }
+/// What's chosen under a name, or `fallback` when nothing was yet.
+pub fn Ui.pick(u: Ui, name: str, fallback: str) -> str { let s: view str = u.get(name); if s.is_empty() { fallback.clone() } else { s.to_owned() } }
+pub fn Ui.set(mut u: Ui, name: str, value: str) { if u.form.get_view(name) is .Some(s) { if s == value { return } }; u.form.insert(name.clone(), value.clone()) }
+pub fn Ui.on(u: Ui, name: str) -> bool { u.get(name) == "1" }
+pub fn Ui.flip(mut u: Ui, name: str) { let v: bool = u.on(name); u.set(name, if v { "" } else { "1" }) }
+/// Forgets everything whose name starts with this.
+pub fn Ui.forget(mut u: Ui, start: str) { u.form.retain() { (k: str, _v: str) -> bool => !k.starts_with(start) } }
+
+pub fn Ui.go(mut u: Ui, page: str, id: str) { u.acts.push(.Go { page: page.clone(), id: id.clone() }) }
+pub fn Ui.sheet(mut u: Ui, name: str, id: str) { u.acts.push(.Sheet { name: name.clone(), id: id.clone() }) }
+pub fn Ui.need(mut u: Ui, path: str, age: f64) {
+    for n in u.needs { if n.path == path { return } }
+    u.needs.push(Need { path: path.clone(), age })
+}
+
+// ── text ────────────────────────────────────────────────────────────────────────────────────
+
+/// One line, cut off with dots if it has to be.
+pub fn Ui.fit(u: Ui, s: str, size: f32, face: u32, max: f32) -> str needs { Canvas } {
+    let one: str = if s.contains("\n") { s.replace("\n", " ") } else { s.clone() }
+    if one.len() > 400 { one = one[0..one.floor_char_boundary(400)].clone() }
+    if u.width(one, size, face) <= max { return move one }
+    let lo: u64 = 0
+    let hi: u64 = one.len()
+    while hi - lo > 1 {
+        let mid: u64 = one.floor_char_boundary((lo + hi) / 2)
+        if mid <= lo { break }
+        if u.width("${one[0..mid]}…", size, face) <= max { lo = mid } else { hi = mid }
+    }
+    "${one[0..lo].trim()}…"
+}
+pub fn Ui.width(u: Ui, s: str, size: f32, face: u32) -> f32 needs { Canvas } { Canvas.measure(s, size * u.look.font, face) }
+
+/// One line centred on `cy`. `x` is its left, middle or right.
+pub fn Ui.mid(u: Ui, s: str, x: f32, cy: f32, size: f32, face: u32, align: u32, color: u32) needs { Canvas } {
+    let k: f32 = size * u.look.font
+    Canvas.text(s, x, cy + k * 0.355, k, face, align, color)
+}
+/// The same, no wider than `max`. Says how wide it got.
+pub fn Ui.line(u: Ui, s: str, x: f32, cy: f32, max: f32, size: f32, face: u32, color: u32) -> f32 needs { Canvas } {
+    let t: str = u.fit(s, size, face, max)
+    u.mid(t, x, cy, size, face, LEFT, color)
+    u.width(t, size, face)
+}
+
+// ── shapes ──────────────────────────────────────────────────────────────────────────────────
+
+/// One card of a stack: round at the stack's ends, nearly square between.
+pub fn Ui.card(u: Ui, x: f32, y: f32, w: f32, h: f32, i: u64, n: u64, color: u32) needs { Canvas } {
+    let r: f32 = 22.0
+    if n <= 1 { Canvas.rect(x, y, w, h, r, color); return }
+    let a: f32 = if i == 0 { r } else { 6.0 }
+    let b: f32 = if i + 1 == n { r } else { 6.0 }
+    Canvas.corners(x, y, w, h, a, a, b, b, color)
+}
+/// The light over something pressed.
+pub fn Ui.shine(u: Ui, id: u64, x: f32, y: f32, w: f32, h: f32, i: u64, n: u64) needs { Canvas } {
+    let k: f32 = u.glow(id)
+    if k > 0.01 { u.card(x, y, w, h, i, n, faint(u.look.ink, 0.09 * k)) }
+}
+pub fn Ui.disc(_u: Ui, icon: u32, cx: f32, cy: f32, r: f32, size: f32, back: u32, ink: u32) needs { Canvas } {
+    Canvas.rect(cx - r, cy - r, r * 2.0, r * 2.0, r, back)
+    Canvas.icon(icon, cx - size / 2.0, cy - size / 2.0, size, ink)
+}
+/// The scalloped badge.
+pub fn Ui.cookie(_u: Ui, cx: f32, cy: f32, r: f32, lobes: f32, turn: f32, color: u32) needs { Canvas } {
+    let pts: Vec<f32> = []
+    let n: u64 = 132
+    for i in 0..n {
+        let a: f32 = i.to_f32() / n.to_f32() * 6.2831853 + turn
+        let k: f32 = r * (0.835 + 0.165 * (std.f32.cos((a - turn) * lobes) + 1.0) / 2.0)
+        pts.push(cx + k * std.f32.sin(a))
+        pts.push(cy - k * std.f32.cos(a))
+    }
+    Canvas.path(pts.view_of(), 0.0, color)
+}
+pub fn Ui.spin(mut u: Ui, cx: f32, cy: f32, r: f32, width: f32, color: u32) needs { Canvas } {
+    let pts: Vec<f32> = []
+    let turn: f32 = (u.t * 1.35 - std.f64.floor(u.t * 1.35)).to_f32() * 6.2831853
+    for i in 0..29 {
+        let a: f32 = turn + i.to_f32() / 28.0 * 4.6
+        pts.push(cx + r * std.f32.cos(a))
+        pts.push(cy + r * std.f32.sin(a))
+    }
+    Canvas.path(pts.view_of(), width, color)
+    u.moving = true
+}
+
+pub fn initials(name: str) -> str {
+    let out: str = ""
+    let gap: bool = true
+    let n: u64 = 0
+    let words: u64 = 0
+    for w in name.split(" ") { if !w.is_empty() { words += 1 } }
+    for c in name.chars() {
+        if c == 32 { gap = true; continue }
+        if n < 2 && (gap || words == 1) { out.push(letter_text(if c >= 97 && c <= 122 { c - 32 } else { c })); n += 1 }
+        gap = false
+    }
+    if out.is_empty() { "?" } else { move out }
+}
+pub fn Ui.avatar(u: Ui, name: str, x: f32, y: f32, size: f32, tone: u8) needs { Canvas } {
+    Canvas.rect(x, y, size, size, size * u.look.head, u.look.back(tone))
+    u.mid(initials(name), x + size / 2.0, y + size / 2.0, size * 0.34, BOLD, MID, u.look.fore(tone))
+}
+
+/// A small label. Says how wide it is.
+pub fn Ui.badge(u: Ui, s: str, x: f32, cy: f32, tone: u8, icon: Option<u32>) -> f32 needs { Canvas } {
+    let i: f32 = if icon.is_some() { 14.0 } else { 0.0 }
+    let w: f32 = u.width(s, 11.0, SEMI) + 16.0 + i
+    let h: f32 = 19.0 * u.look.font
+    Canvas.rect(x, cy - h / 2.0, w, h, h / 2.0, u.look.back(tone))
+    if icon is .Some(n) { Canvas.icon(n, x + 7.0, cy - 5.5, 11.0, u.look.fore(tone)) }
+    u.mid(s, x + 8.0 + i, cy, 11.0, SEMI, LEFT, u.look.fore(tone))
+    w
+}
+
+pub const FILLED: u8 = 0
+pub const TONAL: u8 = 1
+pub const GREY: u8 = 2
+pub const DANGER: u8 = 3
+pub const DANGER_SOFT: u8 = 4
+/// Can't be pressed.
+pub const OFF: u8 = 5
+
+pub fn Ui.button(mut u: Ui, id: u64, s: str, icon: Option<u32>, x: f32, y: f32, w: f32, h: f32, style: u8, busy: bool) -> bool needs { Canvas } {
+    let hit: bool = if style == OFF || busy { false } else { u.tap(id, x, y, w, h) }
+    let l: Look = u.look
+    let (back, ink) = match style { FILLED => (l.main, l.on_main), TONAL => (l.pick, l.on_pick), DANGER => (l.on_bad, l.bg), DANGER_SOFT => (l.bad, l.on_bad), OFF => (l.high, faint(l.dim, 0.6)), _ => (l.high, l.ink) }
+    let k: f32 = 1.0 - 0.03 * u.glow(id)
+    let bw: f32 = w * k
+    let bh: f32 = h * k
+    Canvas.rect(x + (w - bw) / 2.0, y + (h - bh) / 2.0, bw, bh, bh / 2.0, back)
+    let glow: f32 = u.glow(id)
+    if glow > 0.01 { Canvas.rect(x + (w - bw) / 2.0, y + (h - bh) / 2.0, bw, bh, bh / 2.0, faint(ink, 0.10 * glow)) }
+    let cy: f32 = y + h / 2.0
+    if busy { u.spin(x + w / 2.0, cy, 8.0, 2.4, ink); return false }
+    let size: f32 = if h >= 44.0 { 14.5 } else { 13.0 }
+    let iw: f32 = if icon.is_some() { size + 9.0 } else { 0.0 }
+    let t: str = u.fit(s, size, BOLD, w - iw - 18.0)
+    let tw: f32 = u.width(t, size, BOLD)
+    let at: f32 = x + (w - tw - iw) / 2.0
+    if icon is .Some(n) { Canvas.icon(n, at, cy - (size + 3.0) / 2.0, size + 3.0, ink) }
+    u.mid(t, at + iw, cy, size, BOLD, LEFT, ink)
+    hit
+}
+/// A round button with only an icon. `back` 0 draws no circle.
+pub fn Ui.knob(mut u: Ui, id: u64, icon: u32, cx: f32, cy: f32, r: f32, size: f32, back: u32, ink: u32) -> bool needs { Canvas } {
+    let reach: f32 = std.num.max(r, 22.0)
+    let hit: bool = u.tap(id, cx - reach, cy - reach, reach * 2.0, reach * 2.0)
+    Canvas.rect(cx - r, cy - r, r * 2.0, r * 2.0, r, back)
+    let k: f32 = u.glow(id)
+    if k > 0.01 { Canvas.rect(cx - r, cy - r, r * 2.0, r * 2.0, r, faint(u.look.ink, 0.12 * k)) }
+    Canvas.icon(icon, cx - size / 2.0, cy - size / 2.0, size, ink)
+    hit
+}
+
+/// Connected chips, one of them chosen. They share the width, or scroll sideways when they don't fit.
+/// `names` and `words` belong together. Says which was tapped.
+pub fn Ui.chips(mut u: Ui, id: str, names: [str], words: [str], chosen: str) -> Option<str> needs { Canvas } {
+    let out: Option<str> = .None
+    let h: f32 = 42.0
+    let gap: f32 = 2.5
+    let x: f32 = u.x
+    let y: f32 = u.y
+    let wide: f32 = u.wide
+    u.y += h
+    if !u.sees(y, h) { return .None }
+    let ws: Vec<f32> = []
+    let sum: f32 = 0.0
+    for i in 0..names.len() {
+        let w: f32 = u.width(words[i], 13.5, SEMI) + 30.0 + (if names[i] == chosen { 20.0 } else { 0.0 })
+        ws.push(w)
+        sum += w + gap
+    }
+    sum -= gap
+    let side: u64 = key_s("chips", id)
+    let fits: bool = sum <= wide
+    let more: f32 = if fits { (wide - sum) / names.len().to_f32() } else { 0.0 }
+    let at: f32 = if fits { x } else { u.roll(side, SIDE, x - 14.0, y, wide + 28.0, h) + 14.0 }
+    let start: f32 = at
+    for i in 0..names.len() {
+        let w: f32 = ws[i] + more
+        let me: u64 = key_s(id, names[i])
+        let on: bool = names[i] == chosen
+        if u.tap(me, at, y, w, h) { out = .Some(names[i].clone()) }
+        let k: f32 = u.ease(me, if on { 1.0 } else { 0.0 }, 22.0)
+        let r: f32 = 8.0 + 13.0 * k
+        let a: f32 = if i == 0 { 21.0 } else { r }
+        let b: f32 = if i + 1 == names.len() { 21.0 } else { r }
+        Canvas.corners(at, y, w, h, a, b, b, a, mix(u.look.card, u.look.main, k))
+        let g: f32 = u.glow(me)
+        if g > 0.01 { Canvas.corners(at, y, w, h, a, b, b, a, faint(u.look.ink, 0.08 * g)) }
+        let ink: u32 = mix(u.look.ink, u.look.on_main, k)
+        let tw: f32 = u.width(words[i], 13.5, if on { BOLD } else { SEMI })
+        let tx: f32 = at + (w - tw - (if on { 20.0 } else { 0.0 })) / 2.0
+        if on { Canvas.icon(I_CHECK, tx, y + h / 2.0 - 7.5, 15.0, ink) }
+        u.mid(words[i], if on { tx + 20.0 } else { tx }, y + h / 2.0, 13.5, if on { BOLD } else { SEMI }, LEFT, ink)
+        at += w + gap
+    }
+    if !fits { u.unroll(side, at - gap - start + 28.0) }
+    out
+}
+
+/// Loose chips that wrap onto new lines, any number of them on.
+pub fn Ui.tags(mut u: Ui, id: str, names: [str], words: [str], on: [bool]) -> Option<str> needs { Canvas } {
+    let out: Option<str> = .None
+    let x: f32 = u.x
+    let h: f32 = 36.0
+    for i in 0..names.len() {
+        let w: f32 = std.num.min(u.wide, u.width(words[i], 13.0, SEMI) + 28.0 + (if on[i] { 18.0 } else { 0.0 }))
+        if x > u.x && x + w > u.x + u.wide { x = u.x; u.y += h + 6.0 }
+        let me: u64 = key_s(id, names[i])
+        if u.tap(me, x, u.y, w, h) { out = .Some(names[i].clone()) }
+        Canvas.rect(x, u.y, w, h, if on[i] { h / 2.0 } else { 11.0 }, if on[i] { u.look.main } else { u.look.high })
+        let ink: u32 = if on[i] { u.look.on_main } else { u.look.ink }
+        if on[i] { Canvas.icon(I_CHECK, x + 11.0, u.y + h / 2.0 - 7.0, 14.0, ink) }
+        let _ = u.line(words[i], if on[i] { x + 30.0 } else { x + 14.0 }, u.y + h / 2.0, w - 26.0, 13.0, SEMI, ink)
+        let g: f32 = u.glow(me)
+        if g > 0.01 { Canvas.rect(x, u.y, w, h, if on[i] { h / 2.0 } else { 11.0 }, faint(u.look.ink, 0.10 * g)) }
+        x += w + 6.0
+    }
+    if !names.is_empty() { u.y += h }
+    out
+}
+
+// ── the column ──────────────────────────────────────────────────────────────────────────────
+
+pub fn Ui.gap(mut u: Ui, d: f32) { u.y += d }
+
+pub fn Ui.title(mut u: Ui, s: str) needs { Canvas } {
+    u.y += 18.0
+    let _ = u.line(s, u.x + 4.0, u.y + 9.0, u.wide - 8.0, 13.0, SEMI, u.look.main)
+    u.y += 26.0
+}
+/// A bigger heading, with something to tap at its right when `more` says so.
+pub fn Ui.heading(mut u: Ui, id: u64, s: str, more: str) -> bool needs { Canvas } {
+    u.y += 20.0
+    let _ = u.line(s, u.x + 4.0, u.y + 11.0, u.wide * 0.7, 16.5, BOLD, u.look.ink)
+    let hit: bool = false
+    if !more.is_empty() {
+        let w: f32 = u.width(more, 13.5, SEMI) + 24.0
+        hit = u.tap(id, u.x + u.wide - w - 6.0, u.y - 8.0, w + 12.0, 38.0)
+        let ink: u32 = mix(u.look.main, u.look.ink, u.glow(id))
+        u.mid(more, u.x + u.wide - 20.0, u.y + 11.0, 13.5, SEMI, RIGHT, ink)
+        Canvas.icon(I_CHEVRON_RIGHT, u.x + u.wide - 18.0, u.y + 3.0, 16.0, ink)
+    }
+    u.y += 32.0
+    hit
+}
+
+/// A paragraph in the column.
+pub fn Ui.para(mut u: Ui, s: str, size: f32, face: u32, align: u32, color: u32) needs { Canvas } {
+    if s.is_empty() { return }
+    let b: u64 = u.lay(key(s), s, u.wide - 8.0, size, face, false)
+    let h: f32 = u.blocks[b].h
+    if u.sees(u.y, h) { u.block(b, if align == MID { u.x + u.wide / 2.0 } else { u.x + 4.0 }, u.y, align, color) }
+    u.y += h
+}
+
+pub struct Row {
+    title: str
+    sub: str = ""
+    icon: Option<u32> = .None
+    tone: u8 = INFO
+    /// At the right: a few words, and what it leads to.
+    trail: str = ""
+    arrow: bool = true
+    /// Shown while it's being changed.
+    busy: bool = false
+    lit: bool = false
+    /// Every line of `sub`, instead of at most two.
+    full: bool = false
+    /// One of several to choose from: a ring in place of the icon.
+    ring: bool = false
+}
+
+/// One row of a stack of `n`. Its height follows its words.
+pub fn Ui.row(mut u: Ui, id: u64, r: Row, i: u64, n: u64) -> bool needs { Canvas } {
+    let l: Look = u.look
+    let x: f32 = u.x
+    let w: f32 = u.wide
+    let left: f32 = if r.icon.is_some() { 64.0 } else { 16.0 }
+    let trail: f32 = if r.trail.is_empty() { 0.0 } else { std.num.min(w * 0.42, u.width(r.trail, 12.5, MED)) + 8.0 }
+    let right: f32 = trail + (if r.arrow || r.busy { 38.0 } else { 16.0 })
+    let sub: u64 = 0
+    let sub_h: f32 = 0.0
+    if !r.sub.is_empty() {
+        sub = u.lay(key(r.sub), r.sub, w - left - right, 13.0, REG, false)
+        let lead: f32 = 13.0 * l.font * 1.42
+        sub_h = if r.full { u.blocks[sub].h } else { std.num.min(u.blocks[sub].h, lead * 2.0) }
+    }
+    let h: f32 = std.num.max(if r.sub.is_empty() { 54.0 } else { 62.0 }, sub_h + 20.0 * l.font + 24.0)
+    let y: f32 = u.y
+    u.y += h + (if i + 1 == n { 0.0 } else { 2.5 })
+    if !u.sees(y, h) { return false }
+    let hit: bool = if r.busy { false } else { u.tap(id, x, y, w, h) }
+    u.card(x, y, w, h, i, n, if r.lit { l.pick } else { l.card })
+    u.shine(id, x, y, w, h, i, n)
+    if r.ring {
+        Canvas.frame(x + 21.0, y + h / 2.0 - 11.0, 22.0, 22.0, 11.0, 2.0, if r.lit { l.main } else { l.dim })
+        if r.lit { Canvas.rect(x + 27.0, y + h / 2.0 - 5.0, 10.0, 10.0, 5.0, l.main) }
+    } else if r.icon is .Some(c) { u.disc(c, x + 33.0, y + h / 2.0, 19.0, 19.0, l.back(r.tone), l.fore(r.tone)) }
+    let ink: u32 = if r.lit { l.on_pick } else { l.ink }
+    if r.sub.is_empty() { let _ = u.line(r.title, x + left, y + h / 2.0, w - left - right, 15.0, SEMI, ink) }
+    else {
+        let t: f32 = y + (h - sub_h - 20.0 * l.font) / 2.0
+        let _ = u.line(r.title, x + left, t + 9.5 * l.font, w - left - right, 15.0, SEMI, ink)
+        let cut: bool = sub_h < u.blocks[sub].h
+        if cut { u.push_cut(x + left - 4.0, t, w - left, 21.0 * l.font + sub_h) }
+        u.block(sub, x + left, t + 21.0 * l.font, LEFT, if r.lit { faint(l.on_pick, 0.8) } else { l.dim })
+        if cut { u.pop_cut() }
+    }
+    if trail > 0.0 {
+        let t: str = u.fit(r.trail, 12.5, MED, trail - 6.0)
+        u.mid(t, x + w - right + trail + (if r.arrow || r.busy { 2.0 } else { 0.0 }), y + h / 2.0, 12.5, MED, RIGHT, l.dim)
+    }
+    if r.busy { u.spin(x + w - 24.0, y + h / 2.0, 7.0, 2.2, l.main) }
+    else if r.arrow { Canvas.icon(I_CHEVRON_RIGHT, x + w - 32.0, y + h / 2.0 - 9.0, 18.0, l.dim) }
+    hit
+}
+
+/// A row with a switch at its right.
+pub fn Ui.switch(mut u: Ui, id: u64, title: str, sub: str, icon: Option<u32>, on: bool, busy: bool, i: u64, n: u64) -> bool needs { Canvas } {
+    let y: f32 = u.y
+    let hit: bool = u.row(id, Row { title: title.clone(), sub: sub.clone(), icon, trail: "         ", arrow: false, busy }, i, n)
+    let h: f32 = u.y - y - (if i + 1 == n { 0.0 } else { 2.5 })
+    if busy || !u.sees(y, h) { return hit }
+    let k: f32 = u.ease(id, if on { 1.0 } else { 0.0 }, 20.0)
+    let x: f32 = u.x + u.wide - 62.0
+    let cy: f32 = y + h / 2.0
+    Canvas.rect(x, cy - 14.0, 48.0, 28.0, 14.0, mix(u.look.line, u.look.main, k))
+    let r: f32 = 8.0 + 3.0 * k
+    Canvas.rect(x + 14.0 + 20.0 * k - r, cy - r, r * 2.0, r * 2.0, r, mix(u.look.dim, u.look.on_main, k))
+    hit
+}
+
+/// A choice of one, with a ring at its left.
+pub fn Ui.choice(mut u: Ui, id: u64, title: str, sub: str, on: bool, i: u64, n: u64) -> bool needs { Canvas } {
+    u.row(id, Row { title: title.clone(), sub: sub.clone(), icon: .Some(I_CIRCLE), arrow: false, lit: on, full: true, ring: true }, i, n)
+}
+
+/// A coloured note. `more` puts a button into it.
+pub fn Ui.banner(mut u: Ui, id: u64, title: str, s: str, icon: u32, tone: u8, more: str, busy: bool) -> bool needs { Canvas } {
+    let l: Look = u.look
+    let w: f32 = u.wide
+    let bw: f32 = if more.is_empty() { 0.0 } else { u.width(more, 13.0, BOLD) + 30.0 }
+    let b: u64 = u.lay(key(s), s, w - 58.0 - (if bw > 0.0 && w - 58.0 - bw > 150.0 { bw + 4.0 } else { 0.0 }), 13.0, REG, false)
+    let th: f32 = if title.is_empty() { 0.0 } else { 19.0 * l.font }
+    let h: f32 = std.num.max(44.0, 22.0 + th + (if s.is_empty() { 0.0 } else { u.blocks[b].h }))
+    let y: f32 = u.y
+    u.y += h
+    if !u.sees(y, h) { return false }
+    Canvas.rect(u.x, y, w, h, 16.0, l.back(tone))
+    Canvas.icon(icon, u.x + 13.0, if title.is_empty() { y + h / 2.0 - 9.0 } else { y + 12.0 }, 18.0, l.fore(tone))
+    if !title.is_empty() { let _ = u.line(title, u.x + 42.0, y + 11.0 + 9.0 * l.font, w - 56.0 - bw, 14.0, BOLD, l.fore(tone)) }
+    if !s.is_empty() { u.block(b, u.x + 42.0, if title.is_empty() { y + (h - u.blocks[b].h) / 2.0 } else { y + 11.0 + th }, LEFT, if title.is_empty() { l.fore(tone) } else { faint(l.ink, 0.88) }) }
+    if bw > 0.0 {
+        let hit: bool = if busy { false } else { u.tap(id, u.x + w - bw - 6.0, y, bw + 6.0, h) }
+        Canvas.rect(u.x + w - bw - 8.0, y + h / 2.0 - 16.0, bw, 32.0, 16.0, faint(l.fore(tone), 0.16 + 0.12 * u.glow(id)))
+        if busy { u.spin(u.x + w - 8.0 - bw / 2.0, y + h / 2.0, 6.0, 2.0, l.fore(tone)) } else { u.mid(more, u.x + w - 8.0 - bw / 2.0, y + h / 2.0, 13.0, BOLD, MID, l.fore(tone)) }
+        return hit
+    }
+    false
+}
+
+/// A field to type in. `kind`: 0 several lines, 1 one line, 2 a number. Its text is `form[name]`.
+pub fn Ui.field(mut u: Ui, name: str, label: str, hint: str, kind: u64) needs { Canvas } {
+    let l: Look = u.look
+    let me: u64 = key_s("field", name)
+    let on: bool = u.focus == name
+    let head: f32 = if label.is_empty() { 0.0 } else { 17.0 * l.font }
+    let size: f32 = 15.0
+    let lead: f32 = 21.0 * l.font
+    let text_h: f32 = u.typed_height(name, u.wide - 32.0, size, kind)
+    let h: f32 = std.num.max(if kind == 0 { 76.0 } else { 50.0 }, text_h + head + 26.0)
+    let y: f32 = u.y
+    u.y += h
+    let k: f32 = u.ease(me, if on { 1.0 } else { 0.0 }, 20.0)
+    if on { u.keep_in_view(y, h) }
+    if !u.sees(y, h) && !on { return }
+    if u.tap(me, u.x, y, u.wide, h) { u.acts.push(.Focus(name.clone())) }
+    Canvas.rect(u.x, y, u.wide, h, 16.0, l.card)
+    if k > 0.01 { Canvas.frame(u.x, y, u.wide, h, 16.0, 1.6, faint(l.main, k)) }
+    if head > 0.0 { let _ = u.line(label, u.x + 16.0, y + 10.0 + 7.0 * l.font, u.wide - 32.0, 11.5, SEMI, if on { l.main } else { l.dim }) }
+    let ty: f32 = if kind == 0 || head > 0.0 { y + 11.0 + head } else { y + (h - lead) / 2.0 }
+    u.words(name, hint, u.x + 16.0, ty, u.wide - 32.0, std.num.max(lead, h - (ty - y) - 9.0), size, kind)
+}
+
+/// How tall the text of a field is. The keyboard's text box knows best while it has it.
+pub fn Ui.typed_height(mut u: Ui, name: str, w: f32, size: f32, kind: u64) -> f32 needs { Canvas } {
+    let lead: f32 = size * 1.4 * u.look.font
+    if kind != 0 { return lead }
+    if u.focus == name && u.covered && u.tall > 0.0 { return std.num.max(lead, u.tall) }
+    let s: str = u.get(name).to_owned()
+    if s.is_empty() { return lead }
+    let b: u64 = u.lay(key(s), s, w, size, REG, false)
+    std.num.max(lead, u.blocks[b].h + (if s.ends_with("\n") { lead } else { 0.0 }))
+}
+
+/// The text of a field, or a place for the keyboard's own text box when it has the focus.
+pub fn Ui.words(mut u: Ui, name: str, hint: str, x: f32, y: f32, w: f32, h: f32, size: f32, kind: u64) needs { Canvas } {
+    let l: Look = u.look
+    let lead: f32 = size * 1.4 * l.font
+    // The text box lies over everything drawn, so it's cut where the page is, and goes once it's scrolled away.
+    let y0: f32 = std.num.max(y, u.cut.y)
+    if u.focus == name && u.live && y + h - y0 > lead * 0.6 {
+        u.seat = EditBox { x: x.to_f64(), y: y0.to_f64(), w: w.to_f64(), h: (y + h - y0).to_f64(), size: (size * l.font).to_f64(), line: lead.to_f64(), kind, text: "", hint: hint.clone(), at: 0, ink: l.ink, dim: l.dim }
+        u.seated = true
+        if u.covered { return }
+    }
+    let s: str = u.get(name).to_owned()
+    if s.is_empty() { let _ = u.line(hint, x, y + lead / 2.0, w, size, REG, l.dim); return }
+    if kind != 0 { let _ = u.line(s, x, y + lead / 2.0, w, size, REG, l.ink); return }
+    let b: u64 = u.lay(key(s), s, w, size, REG, false)
+    let cut: bool = u.blocks[b].h > h + 2.0
+    if cut { u.push_cut(x, y, w, h) }
+    u.block(b, x, if cut { y + h - u.blocks[b].h } else { y }, LEFT, l.ink)
+    if cut { u.pop_cut() }
+}
+
+/// Scrolls so that this part of the page is above the keyboard.
+priv fn Ui.keep_in_view(mut u: Ui, y: f32, h: f32) {
+    if u.page == 0 || u.f.drag != 0 { return }
+    let i: u64 = u.roll_of(u.page)
+    let r: Roll = u.rolls[i]
+    let low: f32 = u.cut.y + u.cut.h - 12.0
+    if y + h > low && r.aim < 0.0 && h < u.cut.h - 24.0 { r.aim = r.pos + y + h - low + 8.0; u.moving = true }
+    u.rolls[i] = r
+}
+
+// ── whole pages ─────────────────────────────────────────────────────────────────────────────
+
+/// The bar at the top of a page inside another. More buttons go to its right by hand.
+pub fn Ui.bar(mut u: Ui, title: str, sub: str, room: f32) needs { Canvas } {
+    let y: f32 = u.top
+    if u.knob(key("back"), I_ARROW_LEFT, 32.0, y + 30.0, 20.0, 22.0, 0, u.look.ink) { u.acts.push(.Back) }
+    if sub.is_empty() { let _ = u.line(title, 62.0, y + 30.0, u.w - 78.0 - room, 21.0, BOLD, u.look.ink) }
+    else {
+        let _ = u.line(title, 62.0, y + 20.0, u.w - 78.0 - room, 19.0, BOLD, u.look.ink)
+        let _ = u.line(sub, 62.0, y + 42.0, u.w - 78.0 - room, 13.0, REG, u.look.dim)
+    }
+    u.from = y + 60.0
+}
+/// The big title of one of the four main pages.
+pub fn Ui.banner_title(mut u: Ui, title: str) needs { Canvas } {
+    u.mid(title, 18.0, u.top + 34.0, 30.0, HEAVY, LEFT, u.look.ink)
+    u.from = u.top + 66.0
+}
+
+/// Where the column of a page is, for what stands still above its list.
+pub fn Ui.column(mut u: Ui) {
+    u.x = 14.0 + u.left
+    u.wide = u.w - 28.0 - u.left - u.right
+    if u.wide > 640.0 { u.x += (u.wide - 640.0) / 2.0; u.wide = 640.0 }
+}
+
+/// Asks for an address and says whether its answer is there. Until then grey shapes stand in for `n` rows.
+pub fn Ui.waits(mut u: Ui, d: Data, path: str, age: f64, n: u64, h: f32) -> bool needs { Canvas } {
+    u.need(path, age)
+    if d.has(path) { return true }
+    if d.bad(path).is_empty() { u.ghosts(n, h) } else { u.failed(d, path) }
+    false
+}
+/// Says why something couldn't be loaded, with a button to try again.
+pub fn Ui.failed(mut u: Ui, d: Data, path: str) needs { Canvas } {
+    if u.banner(key_s("again", path), "Couldn't load this", d.bad(path).to_owned(), I_CIRCLE_ALERT, BAD, "Retry", d.loading(path)) { u.acts.push(.Again(path.clone())) }
+}
+
+/// Everything between the bar and `till` scrolls from here to `end`.
+pub fn Ui.begin(mut u: Ui, id: u64) needs { Canvas } {
+    u.page = id
+    u.column()
+    u.y = u.roll(id, ROLL, 0.0, u.from, u.w, u.till - u.from)
+    u.y0 = u.y
+    let r: Roll = u.rolls[u.roll_of(id)]
+    if r.pull > 4.0 && !r.stick {
+        let k: f32 = std.num.min(1.0, r.pull / 58.0)
+        Canvas.rect(u.w / 2.0 - 18.0, u.from + r.pull / 2.0 - 18.0, 36.0, 36.0, 18.0, faint(u.look.high, k))
+        Canvas.icon(I_REFRESH_CW, u.w / 2.0 - 9.0, u.from + r.pull / 2.0 - 9.0, 18.0, faint(if k >= 1.0 { u.look.main } else { u.look.dim }, k))
+    }
+}
+pub fn Ui.end(mut u: Ui) needs { Canvas } {
+    if u.again && u.live && !u.rolls[u.roll_of(u.page)].stick {
+        Canvas.rect(u.w / 2.0 - 18.0, u.from + 8.0, 36.0, 36.0, 18.0, u.look.high)
+        u.spin(u.w / 2.0, u.from + 26.0, 8.0, 2.2, u.look.main)
+    }
+    u.y += 20.0; u.unroll(u.page, u.y - u.y0); u.page = 0
+}
+
+/// An empty page's badge and words.
+pub fn Ui.nothing(mut u: Ui, icon: u32, title: str, s: str, tone: u8) needs { Canvas } {
+    u.y += std.num.max(24.0, (u.till - u.from) * 0.16)
+    u.cookie(u.x + u.wide / 2.0, u.y + 42.0, 42.0, 11.0, 0.0, u.look.back(tone))
+    Canvas.icon(icon, u.x + u.wide / 2.0 - 18.0, u.y + 24.0, 36.0, u.look.fore(tone))
+    u.y += 106.0
+    u.para(title, 20.0, BOLD, MID, u.look.ink)
+    u.y += 6.0
+    u.para(s, 14.0, REG, MID, u.look.dim)
+}
+
+/// Grey shapes where rows will be.
+pub fn Ui.ghosts(mut u: Ui, n: u64, h: f32) needs { Canvas } {
+    let wave: f32 = std.f32.sin((u.t * 3.4 - std.f64.floor(u.t * 3.4 / 6.2831853) * 6.2831853).to_f32()) * 0.5 + 0.5
+    let c: u32 = faint(u.look.line, 0.55 + 0.45 * wave)
+    for i in 0..n {
+        u.card(u.x, u.y, u.wide, h, i, n, u.look.card)
+        Canvas.rect(u.x + 14.0, u.y + h / 2.0 - 18.0, 36.0, 36.0, 36.0 * u.look.head, c)
+        Canvas.rect(u.x + 62.0, u.y + h / 2.0 - 15.0, (u.wide - 90.0) * (0.86 - 0.12 * (i % 3).to_f32()), 12.0, 6.0, c)
+        Canvas.rect(u.x + 62.0, u.y + h / 2.0 + 5.0, (u.wide - 90.0) * 0.48, 10.0, 5.0, faint(c, 0.6))
+        u.y += h + 2.5
+    }
+    u.moving = true
+}

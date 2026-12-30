@@ -1,0 +1,324 @@
+/// What's about you and this phone: status, notifications, colours and connected clients.
+namespace support
+
+// ── shared by the pages behind More ─────────────────────────────────────────────────────────
+
+/// Changes something that isn't a ticket. `stale`: starts of what to load again, with spaces between.
+pub fn Ui.ask(mut u: Ui, k: str, method: str, path: str, body: str, note: str, then: str, stale: str) {
+    let all: Vec<str> = []
+    for s in stale.split(" ") { if !s.is_empty() { all.push(s.clone()) } }
+    u.acts.push(.Send(Ask { key: k.clone(), method: method.clone(), path: path.clone(), body: body.clone(), note: note.clone(), then: then.clone(), stale: move all }))
+}
+
+/// Puts what the backend has into a field, once for each thing it's about.
+pub fn Ui.fill(mut u: Ui, name: str, about: str, value: str) {
+    let k: str = "was:$name"
+    let now: str = "$about|$value"
+    if u.get(k) == now { return }
+    u.set(k, now)
+    u.set(name, value)
+}
+
+/// The addresses of a list that comes in pages, as far as they're loaded or asked for.
+pub fn Ui.paged(mut u: Ui, d: Data, first: str) -> Vec<str> {
+    let out: Vec<str> = [first.clone()]
+    let n: u64 = number(u.get("more:$first")).to_u64()
+    for i in 0..n {
+        let v: view J = d.doc(out[i])
+        let next: str = if v.has("next_cursor") { v.o("next_cursor") } else { v.o("next") }
+        if next.is_empty() { break }
+        let p: str = "$first${if first.contains("?") { "&" } else { "?" }}cursor=${enc(next)}"
+        u.need(p, 120.0)
+        out.push(p)
+    }
+    out
+}
+/// The button below such a list, while there is more.
+pub fn Ui.show_more(mut u: Ui, d: Data, pages: Vec<str>) needs { Canvas } {
+    let last: str = pages[pages.len() - 1].clone()
+    let v: view J = d.doc(last)
+    let busy: bool = !d.has(last)
+    if !busy && !v.has("next_cursor") && !v.has("next") { return }
+    u.gap(10.0)
+    if u.button(key_s("more", pages[0]), "Show more", .None, u.x + u.wide / 2.0 - 80.0, u.y, 160.0, 42.0, GREY, busy) { u.set("more:${pages[0]}", "${pages.len()}") }
+    u.gap(46.0)
+}
+
+/// A line to drag, from 0 to 1. Answers where it was put, or -1.
+pub fn Ui.slider(mut u: Ui, id: str, label: str, shown: str, k: f32) -> f32 needs { Canvas } {
+    let l: Look = u.look
+    let y: f32 = u.y
+    u.y += 56.0
+    if !u.sees(y, 56.0) { return -1.0 }
+    let (x, w) = (u.x + 16.0, u.wide - 32.0)
+    let side: u64 = key_s("slide", id)
+    let me: u64 = key_s("slider", id)
+    u.spot(side, SIDE, u.x, y + 16.0, u.wide, 40.0)
+    let hit: bool = u.tap(me, u.x, y + 16.0, u.wide, 40.0)
+    let held: bool = u.f.drag == side && u.f.down
+    let _ = u.line(label, x, y + 12.0, w - 70.0, 13.5, SEMI, l.ink)
+    u.mid(shown, x + w, y + 12.0, 13.0, MED, RIGHT, l.dim)
+    let at: f32 = x + w * std.num.clamp(k, 0.0, 1.0)
+    Canvas.rect(x, y + 34.0, w, 4.0, 2.0, l.edge)
+    Canvas.rect(x, y + 34.0, at - x, 4.0, 2.0, l.main)
+    let r: f32 = 10.0 + 3.0 * u.ease(me, if held { 1.0 } else { 0.0 }, 22.0)
+    Canvas.rect(at - r, y + 36.0 - r, r * 2.0, r * 2.0, r, l.main)
+    if held { return std.num.clamp((u.f.x - x) / w, 0.0, 1.0) }
+    if hit { return std.num.clamp((u.f.at_x - x) / w, 0.0, 1.0) }
+    -1.0
+}
+
+/// A full-width button at the end of a form.
+pub fn Ui.save(mut u: Ui, k: str, word: str, style: u8, ready: bool, busy: bool) -> bool needs { Canvas } {
+    u.gap(14.0)
+    let hit: bool = u.button(key_s("save", k), word, .None, u.x, u.y, u.wide, 50.0, if ready { style } else { OFF }, busy)
+    u.gap(54.0)
+    hit
+}
+
+// ── my status ───────────────────────────────────────────────────────────────────────────────
+
+pub fn page_status(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    let l: Look = u.look
+    u.bar("My status", "", 0.0)
+    u.begin(p.key)
+    if u.waits(d, "/me/status", 60.0, 2, 78.0) {
+        let s: view J = d.doc("/me/status")
+        let back: f64 = iso(s.o("away_until"))
+        let away: bool = back > u.now
+        let c: i64 = s.n("claims")
+        if away {
+            let sub: str = if s.has("away_note") { s.o("away_note") } else { "Tickets aren't assigned to you until then." }
+            if u.banner(key("st.back"), "Away until ${by_then(back, u.now)}", sub, I_MOON, NOTE, "I'm back", d.sent("status")) { u.ask("status", "PUT", "/me/status", "{\"away_until\":null,\"away_note\":null}", "You're available", "", "/me/status /staff") }
+        } else { let _ = u.banner(key("st.here"), "Available", "$c of ${count(s.n("max_claims"), "claim", "claims")} in use", I_CIRCLE_CHECK, GOOD, "", false) }
+
+        u.title(if away { "Change when you're back" } else { "Go away until" })
+        if c > 0 && !away { u.para("Going away puts ${if c == 1 { "your claimed ticket" } else { "your $c claimed tickets" }} back up for grabs. Tickets assigned to you stay.", 13.0, REG, LEFT, l.dim); u.gap(8.0) }
+        u.field("st.note", "Note for the team (optional)", "Shown next to your name", 1)
+        u.gap(8.0)
+        let d0: Date = local(u.now)
+        let names: [str; 6] = ["1 hour", "4 hours", "Tomorrow morning", "Monday morning", "1 week", "2 weeks"]
+        let at: [f64; 6] = [u.now + HOUR, u.now + 4.0 * HOUR, on_day(u.now, 1, 9), on_day(u.now, if d0.week == 1 { 7 } else { (8 - d0.week) % 7 }, 9), on_day(u.now, 7, 9), on_day(u.now, 14, 9)]
+        for i in 0..6u64 {
+            if u.row(key_s("st.at", names[i]), Row { title: names[i].clone(), trail: clock_ahead(at[i], u.now), arrow: false, busy: d.sent("status") }, i, 6) {
+                let note: str = u.typed("st.note")
+                u.ask("status", "PUT", "/me/status", obj(["away_until", quote(iso_text(at[i])), "away_note", if note.is_empty() { "null" } else { quote(note) }]), "Away until ${by_then(at[i], u.now)}", "", "/me/status /staff /tickets /feed")
+                u.set("st.note", "")
+            }
+        }
+    }
+    u.title("Name players see")
+    if u.waits(d, "/me/public-name", 300.0, 1, 60.0) {
+        let n: view J = d.doc("/me/public-name")
+        u.fill("st.name", "", n.o("public_name"))
+        u.field("st.name", "", if n.s("account_name").is_empty() { d.name().to_owned() } else { n.o("account_name") }, 1)
+        let to: str = u.typed("st.name")
+        let long: bool = letters(to) > 32
+        u.gap(6.0)
+        u.para(if long { "At most 32 characters." } else { "Empty shows your account's name." }, 12.5, REG, LEFT, if long { l.on_bad } else { l.dim })
+        if u.save("name", "Save name", FILLED, !long && to != n.s("public_name"), d.sent("name")) { u.ask("name", "PUT", "/me/public-name", obj(["public_name", if to.is_empty() { "null" } else { quote(to) }]), "Name saved", "", "/me/public-name") }
+    }
+    u.end()
+}
+
+// ── notifications ───────────────────────────────────────────────────────────────────────────
+
+pub fn page_notify(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    u.bar("Notifications", "", 0.0)
+    u.begin(p.key)
+    u.para("What support pushes to the browsers you turned it on in. This app shows changes live while it's open, but Android lets it receive nothing while it's closed.", 13.0, REG, LEFT, u.look.dim)
+    u.gap(10.0)
+    if u.waits(d, "/me/status", 60.0, 8, 54.0) {
+        let all: view J = d.doc("/me/status").sub("notify")
+        for i in 0..NOTIFY.len() {
+            let k: str = NOTIFY[i].clone()
+            let on: bool = if k == "new_ticket" { all.b("new_ticket.enabled") } else { all.b(k) }
+            if u.switch(key_s("nt", k), notify_label(k), "", .None, on, d.sent("notify"), i, NOTIFY.len()) {
+                let to: J = all.twin()
+                if k == "new_ticket" { let t: J = all.sub("new_ticket").twin(); t.set("enabled", json_flag(!on)); to.set(k, move t) } else { to.set(k, json_flag(!on)) }
+                u.ask("notify", "PUT", "/me/status", obj(["notify", to.write()]), "", "", "/me/status")
+            }
+        }
+    }
+    u.end()
+}
+
+// ── theme ───────────────────────────────────────────────────────────────────────────────────
+
+const SLOTS: [str; 7] = ["main", "bg", "card", "theirs", "mine", "frost", "note"]
+const SLOT_WORDS: [str; 7] = ["Main colour", "Background", "Cards", "Player's bubble", "Our bubble", "Frost", "Notes"]
+priv fn slot_color(l: Look, s: str) -> u32 { match s { "main" => l.main, "bg" => l.bg, "card" => l.card, "theirs" => l.theirs, "mine" => l.mine, "frost" => l.on_frost, _ => l.on_note } }
+
+priv fn Ui.themed(mut u: Ui, k: str, move v: J) { u.theme.set(k, move v); u.acts.push(.Keep) }
+
+priv fn Ui.sample(mut u: Ui) needs { Canvas } {
+    let l: Look = u.look
+    let h: f32 = 206.0
+    let (x, y, w) = (u.x, u.y, u.wide)
+    u.y += h + 6.0
+    if !u.sees(y, h) { return }
+    Canvas.rect(x, y, w, h, 24.0, l.bg)
+    Canvas.frame(x, y, w, h, 24.0, 1.0, l.edge)
+    u.avatar("Quartzwing", x + 14.0, y + 14.0, 32.0, INFO)
+    let _ = u.line("Quartzwing", x + 56.0, y + 30.0, w - 150.0, 15.0, SEMI, l.ink)
+    let _ = u.badge("Open", x + w - 62.0, y + 30.0, GOOD, .None)
+    let r: f32 = l.round
+    let small: f32 = std.num.min(r, 5.0)
+    let one: str = "My game freezes on startup"
+    let two_: str = "Could you send your latest.log?"
+    let a: f32 = u.width(one, 14.5, REG) + 28.0
+    let b: f32 = u.width(two_, 14.5, REG) + 28.0
+    Canvas.corners(x + 14.0, y + 58.0, a, 40.0, r, r, r, small, l.theirs)
+    u.mid(one, x + 28.0, y + 78.0, 14.5, REG, LEFT, l.ink)
+    Canvas.corners(x + w - 14.0 - b, y + 104.0, b, 40.0, r, r, small, r, l.mine)
+    u.mid(two_, x + w - b, y + 124.0, 14.5, REG, LEFT, l.ink)
+    Canvas.rect(x + 14.0, y + 156.0, 76.0, 34.0, 17.0, l.note)
+    u.mid("Note", x + 52.0, y + 173.0, 13.0, SEMI, MID, l.on_note)
+    Canvas.rect(x + 98.0, y + 156.0, 76.0, 34.0, 17.0, l.frost)
+    u.mid("Frost", x + 136.0, y + 173.0, 13.0, SEMI, MID, l.on_frost)
+    Canvas.rect(x + w - 104.0, y + 156.0, 90.0, 34.0, 17.0, l.main)
+    u.mid("Claim", x + w - 59.0, y + 173.0, 13.0, BOLD, MID, l.on_main)
+}
+
+pub fn page_theme(mut u: Ui, _d: Data, p: Page) needs { Canvas } {
+    let l: Look = u.look
+    u.bar("Theme", "Saved on this phone", 0.0)
+    u.begin(p.key)
+    u.sample()
+    u.title("Light or dark")
+    let mode: str = if u.theme.s("mode").is_empty() { "system" } else { u.theme.o("mode") }
+    if u.chips("th.mode", ["system", "dark", "light"], ["As the phone", "Dark", "Light"], mode) is .Some(x) { u.themed("mode", json_say(x)) }
+    u.gap(8.0)
+    let black: bool = u.theme.s("amoled") != "false"
+    if u.switch(key("th.black"), "Black background", "Saves battery on this kind of screen. For dark mode.", .Some(I_MOON), black, false, 0, 1) { u.themed("amoled", json_flag(!black)) }
+
+    u.title("Colours")
+    let at: u64 = preset(u.theme.s("preset"))
+    let own: bool = false
+    for s in SLOTS { if u.theme.has(s) { own = true } }
+    let n: u64 = 4
+    let w: f32 = (u.wide - 8.0 * (n - 1).to_f32()) / n.to_f32()
+    let y0: f32 = u.y
+    let i_: u64 = if l.dark { 0 } else { 1 }
+    for i in 0..PRESETS.len() {
+        let x: f32 = u.x + (i % n).to_f32() * (w + 8.0)
+        let y: f32 = y0 + (i / n).to_f32() * 86.0
+        let me: u64 = key_s("th.p", PRESETS[i].id)
+        if u.tap(me, x, y, w, 80.0) {
+            for s in SLOTS { u.theme.set(s, json_nil()) }
+            u.themed("preset", json_say(PRESETS[i].id))
+        }
+        let on: bool = i == at && !own
+        Canvas.rect(x, y, w, 80.0, 18.0, l.card)
+        if on { Canvas.frame(x, y, w, 80.0, 18.0, 2.0, l.main) }
+        let g: f32 = u.glow(me)
+        if g > 0.01 { Canvas.rect(x, y, w, 80.0, 18.0, faint(l.ink, 0.07 * g)) }
+        let cx: f32 = x + w / 2.0
+        Canvas.rect(cx - 27.0, y + 14.0, 54.0, 32.0, 16.0, PRESETS[i].bg[i_])
+        Canvas.frame(cx - 27.0, y + 14.0, 54.0, 32.0, 16.0, 1.0, l.edge)
+        Canvas.rect(cx - 20.0, y + 21.0, 18.0, 18.0, 9.0, PRESETS[i].main[i_])
+        Canvas.rect(cx + 2.0, y + 21.0, 18.0, 18.0, 9.0, PRESETS[i].frost[i_])
+        u.mid(u.fit(PRESETS[i].name, 11.5, SEMI, w - 8.0), cx, y + 62.0, 11.5, SEMI, MID, if on { l.main } else { l.dim })
+    }
+    u.y = y0 + 3.0 * 86.0
+    u.title("Your own colours")
+    for i in 0..7u64 {
+        let y: f32 = u.y
+        let set: bool = u.theme.has(SLOTS[i])
+        if u.row(key_s("th.c", SLOTS[i]), Row { title: SLOT_WORDS[i].clone(), trail: if set { u.theme.o(SLOTS[i]) } else { "From the preset" } }, i, 7) { u.set("th.hex", color_hex(slot_color(l, SLOTS[i]))); u.sheet("colour", SLOTS[i]) }
+        let _ = y
+    }
+
+    u.title("Shape and size")
+    let r: f32 = u.slider("round", "Bubble corners", "${l.round.to_i64()}", (l.round - 4.0) / 20.0)
+    if r >= 0.0 { u.themed("round", json_num((4.0 + r * 20.0).to_i64())) }
+    let h: f32 = u.slider("head", "Picture corners", if l.head >= 0.49 { "Round" } else if l.head <= 0.01 { "Square" } else { "${(l.head * 100.0).to_i64()} %" }, l.head * 2.0)
+    if h >= 0.0 { u.themed("head", json_num((h * 50.0).to_i64())) }
+    let f: f32 = u.slider("font", "Text size", "${std.f32.round(l.font * 100.0).to_i64()} %", (l.font - 0.85) / 0.4)
+    if f >= 0.0 { let n5: i64 = std.f32.round((0.85 + f * 0.4) * 20.0).to_i64() * 5; if n5 != std.f32.round(l.font * 100.0).to_i64() { u.themed("font", parsed("${n5 / 100}.${two(n5 % 100)}")) } }
+    if u.save("theme", "Reset the theme", GREY, true, false) { u.theme = json_obj(); u.acts.push(.Keep); u.acts.push(.Say("Theme reset")) }
+    u.end()
+}
+
+/// Hue, strength and brightness, each 0 to 1.
+priv fn to_hsv(c: u32) -> (f32, f32, f32) {
+    let (r, g, b) = (((c >> 24) & 255).to_f32() / 255.0, ((c >> 16) & 255).to_f32() / 255.0, ((c >> 8) & 255).to_f32() / 255.0)
+    let hi: f32 = std.num.max(r, std.num.max(g, b))
+    let lo: f32 = std.num.min(r, std.num.min(g, b))
+    let s: f32 = hi - lo
+    let h: f32 = if s < 0.0001 { 0.0 } else if hi == r { (g - b) / s } else if hi == g { 2.0 + (b - r) / s } else { 4.0 + (r - g) / s }
+    if h < 0.0 { h += 6.0 }
+    (h / 6.0, if hi <= 0.0 { 0.0 } else { s / hi }, hi)
+}
+priv fn from_hsv(h: f32, s: f32, v: f32) -> u32 {
+    let k: f32 = std.num.clamp(h, 0.0, 0.9999) * 6.0
+    let out: u32 = 0xFF
+    let steps: [f32; 3] = [5.0, 3.0, 1.0]
+    for i in 0..3u64 {
+        let n: f32 = steps[i] + k
+        if n >= 6.0 { n -= 6.0 }
+        let f: f32 = std.num.clamp(std.num.min(n, 4.0 - n), 0.0, 1.0)
+        out = out | ((v - v * s * f) * 255.0 + 0.5).to_u32() << (24 - i.to_u32() * 8)
+    }
+    out
+}
+
+pub fn sheet_colour(mut u: Ui, slot: str) needs { Canvas } {
+    let l: Look = u.look
+    let word: str = "Colour"
+    for i in 0..7u64 { if SLOTS[i] == slot { word = SLOT_WORDS[i].clone() } }
+    u.sheet_title(word, "")
+    let c: u32 = hex_color(u.get("th.hex"))
+    let shown: u32 = if c == 0 { slot_color(l, slot) } else { c }
+    Canvas.rect(u.x, u.y, u.wide, 64.0, 20.0, shown)
+    Canvas.frame(u.x, u.y, u.wide, 64.0, 20.0, 1.0, l.edge)
+    u.mid(color_hex(shown), u.x + u.wide / 2.0, u.y + 32.0, 15.0, MONO_B, MID, if bright(shown) > 0.56 { 0x10161DFF } else { 0xF6F9FCFF })
+    u.gap(74.0)
+    // The three lines keep their own values, as grey has no hue to go back to.
+    if u.get("th.of") != color_hex(shown) || u.get("th.slot") != slot {
+        let (h, s, v) = to_hsv(shown)
+        u.set("th.h", "$h"); u.set("th.s", "$s"); u.set("th.v", "$v"); u.set("th.of", color_hex(shown)); u.set("th.slot", slot)
+    }
+    let h: f32 = number(u.get("th.h")).to_f32()
+    let s: f32 = number(u.get("th.s")).to_f32()
+    let v: f32 = number(u.get("th.v")).to_f32()
+    let a: f32 = u.slider("hue", "Hue", "${(h * 360.0).to_i64()}", h)
+    let b: f32 = u.slider("sat", "Strength", "${(s * 100.0).to_i64()} %", s)
+    let e: f32 = u.slider("val", "Brightness", "${(v * 100.0).to_i64()} %", v)
+    if a >= 0.0 || b >= 0.0 || e >= 0.0 {
+        if a >= 0.0 { h = a }
+        if b >= 0.0 { s = b }
+        if e >= 0.0 { v = e }
+        let to: str = color_hex(from_hsv(h, s, v))
+        u.set("th.h", "$h"); u.set("th.s", "$s"); u.set("th.v", "$v"); u.set("th.hex", to); u.set("th.of", to)
+        u.moving = true
+    }
+    u.gap(4.0)
+    u.field("th.hex", "", "#BFD7FF", 1)
+    u.gap(10.0)
+    if u.theme.has(slot) { if u.button(key("th.clear"), "Use the preset's colour", .None, u.x, u.y, u.wide, 44.0, GREY, false) { u.theme.set(slot, json_nil()); u.acts.push(.Keep); u.acts.push(.Shut) }; u.gap(44.0) }
+    if u.finish("Use this colour", FILLED, c != 0, false) { u.themed(slot, json_say(color_hex(c))); u.acts.push(.Shut) }
+}
+
+// ── connected clients ───────────────────────────────────────────────────────────────────────
+
+pub fn page_clients(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    let path: str = "/v1/oauth/grants"
+    u.bar("Connected clients", "Other apps that act as you", 0.0)
+    u.begin(p.key)
+    if u.waits(d, path, 60.0, 3, 62.0) {
+        let all: view Vec<J> = d.doc(path).items()
+        for i in 0..all.len() {
+            let g: view J = all[i]
+            let areas: str = capital(plain(g.join("limits.areas", ", ")))
+            let can: str = if g.b("limits.read_only") { if areas.is_empty() { "Read only" } else { "Read only · $areas" } } else if areas.is_empty() { "Everything you can do" } else { areas }
+            if u.row(key_s("cl", g.o("id")), Row { title: if g.s("client.name").is_empty() { g.o("client.client_name") } else { g.o("client.name") }, sub: "$can · used ${ago(iso(g.o("last_used_at")), u.now)}", icon: .Some(I_LINK), busy: d.sent("grant:${g.s("id")}") }, i, all.len()) { u.sheet("disconnect", g.o("id")) }
+        }
+        if all.is_empty() { u.nothing(I_LINK, "No connected clients", "Apps you allow to use support as you show up here.", INFO) }
+    }
+    u.end()
+}
+pub fn sheet_disconnect(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    u.sheet_title("Disconnect this client?", "It loses access right away. This app stays signed in.")
+    if u.finish("Disconnect", DANGER, true, d.sent("grant:$id")) { u.ask("grant:$id", "DELETE", "/v1/oauth/grants/$id", "", "Disconnected", "shut", "/v1/oauth/grants") }
+}

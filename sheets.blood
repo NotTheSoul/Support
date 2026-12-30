@@ -1,0 +1,723 @@
+/// What slides up from the bottom about a ticket: everything that can be done to it.
+namespace support
+
+/// A field's text without spaces around it.
+fn Ui.typed(u: Ui, name: str) -> str { u.get(name).trim() }
+
+/// Where a sheet's last buttons go, 50 tall. In a long sheet they stay at the bottom, so nothing has
+/// to be scrolled to reach them.
+pub fn Ui.foot(mut u: Ui, id: u64) -> f32 needs { Canvas } {
+    let low: f32 = u.from + u.rolls[u.roll_of(u.page)].view - 66.0
+    if u.ime > 0.0 || u.y <= low + 0.5 { return u.y }
+    let l: Look = u.look
+    u.spot(id, TAP, u.x - 14.0, low - 12.0, u.wide + 28.0, 78.0)
+    Canvas.rect(u.x - 14.0, low - 12.0, u.wide + 28.0, 90.0, 0.0, if l.dark { mix(l.bg, l.card, 0.75) } else { l.bg })
+    Canvas.rect(u.x - 14.0, low - 12.0, u.wide + 28.0, 1.0, 0.0, faint(l.edge, 0.6))
+    low
+}
+
+/// Two buttons side by side at the end of a sheet. Says whether the second was pressed.
+pub fn Ui.finish(mut u: Ui, word: str, style: u8, ready: bool, busy: bool) -> bool needs { Canvas } {
+    u.gap(16.0)
+    let w: f32 = (u.wide - 8.0) / 3.0
+    let y: f32 = u.foot(key_s("fin.bar", word))
+    if u.button(key_s("fin.x", word), "Cancel", .None, u.x, y, w, 50.0, GREY, false) { u.acts.push(.Shut) }
+    let hit: bool = u.button(key_s("fin", word), word, .None, u.x + w + 8.0, y, w * 2.0, 50.0, if ready { style } else { OFF }, busy)
+    u.gap(54.0)
+    hit
+}
+priv fn act_row(title: str, sub: str, icon: u32, tone: u8) -> Row { Row { title: title.clone(), sub: sub.clone(), icon: .Some(icon), tone } }
+
+/// Loads the ticket a sheet is about, when its row was held before it was ever opened.
+priv fn Ui.about(mut u: Ui, d: Data, id: str) -> bool needs { Canvas } {
+    let p: str = ticket_path(id, "")
+    u.need(p, 40.0)
+    if d.has(p) { return true }
+    if d.bad(p).is_empty() { u.ghosts(3, 62.0) } else { u.failed(d, p) }
+    false
+}
+
+/// What can be done from a list, without opening the ticket.
+pub fn sheet_quick(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    let t: view J = d.ticket(id)
+    u.sheet_title("#${t.n("number")}", title_of(t))
+    u.need(ticket_path(id, ""), 40.0)
+    let rows: Vec<(str, Row)> = []
+    let manage: bool = d.can(P_MANAGE)
+    if manage && t.s("ownership") == "up_for_grabs" { rows.push(("claim", act_row("Claim", "", I_HAND, INFO))) }
+    if manage && !solved(t) && !mine(d, t) && t.s("ownership") != "up_for_grabs" { rows.push(("take", act_row("Take over", "", I_USER_PLUS, INFO))) }
+    if manage && t.s("ownership") == "agent" && !solved(t) { let still: bool = iso(t.o("agent_paused_until")) > u.now; rows.push((if still { "resume" } else { "pause" }, act_row(if still { "Let Frost carry on" } else { "Pause Frost for 30 minutes" }, "", if still { I_PLAY } else { I_PAUSE }, FROST))) }
+    if manage && !solved(t) { rows.push(("resolve", act_row("Resolve", "", I_CIRCLE_CHECK, GOOD))); rows.push(("snooze", act_row("Snooze", "", I_ALARM_CLOCK, NOTE))) }
+    if manage && mine(d, t) { rows.push(("release", act_row("Release", "", I_USER_MINUS, PLAIN))) }
+    rows.push(("fields", act_row("Category, tags and priority", "", I_TAG, INFO)))
+    rows.push(("copy", act_row("Copy link", "", I_COPY, PLAIN)))
+    let n: u64 = rows.len()
+    for i in 0..n {
+        let what: str = rows[i].0.clone()
+        if !u.row(key_s("q", what), rows[i].1.clone(), i, n) { continue }
+        match what {
+            "resolve" | "snooze" | "fields" => { u.acts.push(.Shut); u.sheet(what, id) },
+            "copy" => { u.acts.push(.Copy("https://plus.polyfrost.org/support/tickets/$id")); u.acts.push(.Shut) },
+            "release" => { u.change(id, "release", "DELETE", "/claim", "", "Released. It's up for grabs again.", ""); u.acts.push(.Shut) },
+            _ => { u.handle(t, id, what); u.acts.push(.Shut) },
+        }
+    }
+}
+
+/// Everything about a ticket that isn't writing.
+pub fn sheet_actions(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    u.sheet_title("Ticket actions", "")
+    if !u.about(d, id) { return }
+    let t: view J = d.ticket(id)
+    let manage: bool = t.b("can_manage")
+    let (own, _) = owner_word(d, t)
+    let rows: Vec<(str, Row)> = []
+    if manage { rows.push(("owner", act_row("Owner", own, I_USER, INFO))) }
+    if manage && t.s("status") != "closed" { rows.push(("resolve", act_row(if solved(t) { "Change resolution or close" } else { "Resolve or close" }, if t.has("resolution") { resolution_label(t.o("resolution")) } else { "" }, I_CIRCLE_CHECK, GOOD))) }
+    if manage && solved(t) && t.s("status") != "closed" { rows.push(("reopen", act_row("Reopen", "", I_ROTATE_CCW, NOTE))) }
+    if manage && !solved(t) { rows.push(("snooze", act_row("Snooze", "Until a time or a release", I_ALARM_CLOCK, NOTE))) }
+    if t.b("can_note") && !solved(t) { rows.push(("escalate", act_row(if t.has("escalated_at") { "Pass the escalation on" } else { "Ask a developer" }, "", I_CHEVRONS_UP, BAD))) }
+    if manage { rows.push(("requests", act_row("Ask for files", "Logs, reports, a spark profile", I_LIST_CHECKS, INFO))) }
+    if manage { rows.push(("fields", act_row("Category, tags and priority", "", I_TAG, INFO))) }
+    if d.views() { rows.push(("watch", act_row(if t.b("watching") { "Stop watching" } else { "Watch this ticket" }, "", if t.b("watching") { I_EYE_OFF } else { I_EYE }, FROST))) }
+    if t.b("can_note") { rows.push(("issue", act_row("GitHub issue", "File a new one or link one", I_CIRCLE_DOT, GOOD))) }
+    if manage { rows.push(("incident", act_row("Add to an incident", "", I_TRIANGLE_ALERT, NOTE))) }
+    if manage { rows.push(("release watch", act_row("Tell the player about a release", "", I_ROCKET, INFO))) }
+    if manage { rows.push(("split", act_row("Move messages to a new ticket", "", I_SPLIT, INFO))) }
+    if manage { rows.push(("merge", act_row("Merge into another ticket", "", I_GIT_MERGE, NOTE))) }
+    rows.push(("details", act_row("Player and device", player(t), I_MONITOR, INFO)))
+    if manage && t.has("contact.id") { rows.push(("privacy", act_row("Block, export or delete", "", I_SHIELD, BAD))) }
+    rows.push(("copy", act_row("Copy link", "", I_COPY, PLAIN)))
+    let n: u64 = rows.len()
+    for i in 0..n {
+        let what: str = rows[i].0.clone()
+        if !u.row(key_s("a", what), rows[i].1.clone(), i, n) { continue }
+        u.acts.push(.Shut)
+        match what {
+            "watch" => { let on: bool = t.b("watching"); u.change(id, "watch", if on { "DELETE" } else { "PUT" }, "/watch", "", if on { "You stopped watching" } else { "You're watching this ticket" }, "") },
+            "reopen" => u.change(id, "reopen", "PUT", "", obj(["status", quote("open")]), "Reopened", ""),
+            "split" => u.set("split:$id", "1"),
+            "details" => u.go("details", id),
+            "copy" => u.acts.push(.Copy("https://plus.polyfrost.org/support/tickets/$id")),
+            _ => { if what == "owner" { u.set("then:$id", "") }; u.sheet(what, id) },
+        }
+    }
+}
+
+/// Who has a ticket and who should. Also asked when a reply can't go out because someone else has it.
+pub fn sheet_owner(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    let t: view J = d.ticket(id)
+    let waiting: bool = !u.typed("say:$id").is_empty() && t.s("ownership") != "up_for_grabs" && !mine(d, t)
+    let agent: str = frost(t)
+    let byagent: bool = t.s("ownership") == "agent"
+    let owner: str = if byagent { agent.clone() } else if t.s("assignee_name").is_empty() { "Someone" } else { t.o("assignee_name") }
+    u.sheet_title(if waiting { "$owner has this ticket" } else { "Owner" }, if waiting { "Your message is still in the box. Pick how it goes out." } else if t.s("ownership") == "up_for_grabs" { "Nobody has this ticket." } else if mine(d, t) { "You have this ticket." } else { "$owner has this ticket." })
+    let rows: Vec<(str, Row)> = []
+    if waiting {
+        if byagent { rows.push(("s.whisper", act_row("Send it to $agent instead", "As a whisper. The player won't see it.", I_BOT, FROST))) }
+        else { rows.push(("s.helper", act_row("Send as a helper", "The player sees it. $owner keeps the ticket.", I_REPLY, INFO))) }
+        rows.push(("s.take", act_row("Take over and send", "The ticket becomes yours.", I_USER_PLUS, INFO)))
+        if !byagent { rows.push(("ask", act_row("Ask $owner to hand it over", "Your message stays in the box.", I_ARROW_DOWN_UP, NOTE))) }
+        rows.push(("s.note", act_row("Send as a note", "Only staff see it.", I_LOCK, NOTE)))
+    } else {
+        if t.s("ownership") == "up_for_grabs" { rows.push(("claim", act_row("Claim it", "", I_HAND, INFO))) }
+        else if mine(d, t) { rows.push(("release", act_row("Release it", "It's up for grabs again.", I_USER_MINUS, NOTE))) }
+        else { rows.push(("take", act_row("Take over", "", I_USER_PLUS, INFO))); if !byagent { rows.push(("ask", act_row("Ask for it", "$owner decides.", I_ARROW_DOWN_UP, NOTE))) } }
+        if byagent { let still: bool = iso(t.o("agent_paused_until")) > u.now; rows.push((if still { "resume" } else { "pause" }, act_row(if still { "Let $agent carry on" } else { "Pause $agent for 30 minutes" }, "", if still { I_PLAY } else { I_PAUSE }, FROST))) }
+        else if !solved(t) { rows.push(("back", act_row("Hand it to $agent", "$agent tells the player it's picking this up.", I_BOT, FROST))) }
+    }
+    let n: u64 = rows.len()
+    for i in 0..n {
+        let what: str = rows[i].0.clone()
+        if !u.row(key_s("o", what), rows[i].1.clone(), i, n) { continue }
+        if what == "back" { u.acts.push(.Shut); u.sheet("hand back", id); continue }
+        u.acts.push(.Shut)
+        match what {
+            "s.whisper" | "s.helper" | "s.note" | "s.take" => u.acts.push(.Do { what: what.clone(), id: id.clone() }),
+            "release" => u.change(id, "release", "DELETE", "/claim", "", "Released. It's up for grabs again.", ""),
+            _ => u.handle(t, id, what),
+        }
+    }
+    if waiting { return }
+    u.title("Assign to")
+    u.staff_rows(d, id, t.n("assignee_id"))
+}
+priv fn Ui.staff_rows(mut u: Ui, d: Data, id: str, now_: i64) needs { Canvas } {
+    if !u.waits(d, "/staff", 120.0, 4, 58.0) { return }
+    let all: view Vec<J> = d.doc("/staff").items()
+    let who: Vec<u64> = []
+    for i in 0..all.len() { if all[i].n("id") != now_ { who.push(i) } }
+    let n: u64 = who.len()
+    for i in 0..n {
+        let m: view J = all[who[i]]
+        let away: bool = m.b("away") || iso(m.o("away_until")) > u.now
+        let y: f32 = u.y
+        if u.row(key_n("as", m.n("id").to_u64()), Row { title: if m.n("id") == d.user { "${m.s("name")} (you)" } else { m.o("name") }, sub: if away { if iso(m.o("away_until")) > u.now { "Away until ${clock(iso(m.o("away_until")), u.now)}" } else { "Away" } } else { "Available" }, icon: .Some(I_USER), tone: if away { NOTE } else { GOOD }, trail: count(m.n("claims"), "claim", "claims"), arrow: false }, i, n) {
+            u.change(id, "assign", "PUT", "", obj(["assignee_id", "${m.n("id")}"]), "Assigned to ${m.s("name")}", ""); u.acts.push(.Shut)
+        }
+        if u.sees(y, 62.0) { let h: f32 = u.y - y - (if i + 1 == n { 0.0 } else { 2.5 }); Canvas.rect(u.x + 13.0, y + h / 2.0 - 20.0, 40.0, 40.0, 20.0, u.look.card); u.head(d, m.o("uuid"), m.o("name"), u.x + 15.0, y + h / 2.0 - 18.0, 36.0) }
+    }
+}
+
+pub fn sheet_hand_back(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    let agent: str = frost(d.ticket(id))
+    u.sheet_title("Hand it to $agent", "$agent tells the player it's picking this back up.")
+    u.field("back.text", "Whisper to $agent (optional)", "What it should know or do next", 0)
+    if u.finish("Hand over", FILLED, true, d.sent("back:$id")) { let s: str = u.typed("back.text"); u.change(id, "back", "POST", "/hand-back", if s.is_empty() { "{}" } else { obj(["whisper", quote(s)]) }, "$agent has this ticket again", "shut"); u.set("back.text", "") }
+}
+
+pub fn sheet_resolve(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    let t: view J = d.ticket(id)
+    let sending: bool = u.on("resolve.send") && !u.typed("say:$id").is_empty()
+    let closing: bool = u.on("resolve.close")
+    u.sheet_title(if sending { "Send and resolve" } else if closing { "Close ticket" } else { "Resolve ticket" }, if closing { "A closed ticket takes no more replies. If ${player(t)} writes again, that starts a new ticket." } else if sending { "Your reply goes out, then the ticket is resolved. A reply reopens it." } else { "A reply from ${player(t)} reopens it." })
+    if !sending { if u.chips("rs.mode", ["", "1"], ["Resolve", "Close"], if closing { "1" } else { "" }) is .Some(x) { u.set("resolve.close", x) }; u.gap(10.0) }
+    let filed: bool = false
+    for i in t.l("issues") { if i.s("state") != "draft" && !i.has("gone_at") { filed = true } }
+    let first: str = if t.s("resolution").is_empty() { t.o("suggested_resolution") } else { t.o("resolution") }
+    if first.is_empty() && filed { first = "bug_filed" }
+    let as_: str = u.pick("resolve.as", first)
+    let mod_: bool = as_ == "third_party_mod"
+    for i in 0..RESOLUTIONS.len() {
+        let r: str = RESOLUTIONS[i].clone()
+        let locked: bool = r == "bug_filed" && !filed
+        if u.choice(key_s("rs", r), resolution_label(r), if locked { "Link a GitHub issue first." } else { resolution_hint(r) }, as_ == r, i, RESOLUTIONS.len()) { if locked { u.acts.push(.Shut); u.sheet("issue", id) } else { u.set("resolve.as", r) } }
+        if mod_ && r == as_ { u.gap(2.0); u.field("resolve.mod", "Which mod?", "Its name, like Krypton", 1); u.gap(4.0) }
+    }
+    let ok: bool = !as_.is_empty() && (!mod_ || !u.typed("resolve.mod").is_empty()) && !(as_ == "bug_filed" && !filed) || closing && t.has("resolution")
+    if u.finish(if sending { "Send and resolve" } else if closing { "Close ticket" } else { "Resolve" }, FILLED, ok, d.sent("resolve:$id")) {
+        let b: Vec<str> = ["status", quote(if closing { "closed" } else { "resolved" })]
+        if !as_.is_empty() { b.push("resolution"); b.push(quote(as_)) }
+        if mod_ { b.push("resolution_detail"); b.push(quote(u.typed("resolve.mod"))) }
+        u.set("resolve.body:$id", obj(b.view_of()))
+        u.acts.push(.Do { what: if sending { "say and resolve" } else { "resolve" }, id: id.clone() })
+    }
+}
+
+/// Midnight of the day `n` days from now on this phone, plus hours.
+pub fn on_day(now: f64, n: i64, hour: i64) -> f64 needs { Canvas } { let t: i64 = now.to_i64(); let e: i64 = Canvas.east(t); let day: i64 = (t + e) / 86400 + n; (day * 86400 + hour * 3600 - e).to_f64() }
+
+pub fn sheet_snooze(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    let t: view J = d.ticket(id)
+    u.sheet_title("Snooze", "It goes on hold and comes back by itself, or when the player writes.")
+    let mode: str = u.pick("sn.mode", "time")
+    if u.chips("sn.mode", ["time", "release"], ["Until a time", "Until a release"], mode) is .Some(x) { u.set("sn.mode", x) }
+    u.gap(10.0)
+    if mode == "time" {
+        let d0: Date = local(u.now)
+        let names: Vec<str> = []
+        let at: Vec<f64> = []
+        names.push("In 1 hour"); at.push(u.now + HOUR)
+        names.push("In 4 hours"); at.push(u.now + 4.0 * HOUR)
+        if d0.hour < 17 { names.push("Later today"); at.push(on_day(u.now, 0, 18)) }
+        names.push("Tomorrow morning"); at.push(on_day(u.now, 1, 9))
+        names.push("In 3 days"); at.push(u.now + 3.0 * DAY)
+        names.push("Next Monday"); at.push(on_day(u.now, if d0.week == 1 { 7 } else { (8 - d0.week) % 7 }, 9))
+        names.push("In 2 weeks"); at.push(u.now + 14.0 * DAY)
+        let n: u64 = names.len()
+        for i in 0..n { if u.row(key_s("sn", names[i]), Row { title: names[i].clone(), trail: clock_ahead(at[i], u.now), arrow: false, busy: d.sent("snooze:$id") }, i, n) { u.change(id, "snooze", "PUT", "", obj(["snoozed_until", quote(iso_text(at[i]))]), "Snoozed until ${by_then(at[i], u.now)}", "shut") } }
+        return
+    }
+    let p: str = u.project_pick(d, t, "sn.project")
+    u.gap(8.0)
+    u.field("sn.version", "Version", "1.4.32", 1)
+    let bundles: bool = in_bundles(d, p)
+    if bundles { u.gap(8.0); u.field("sn.mod", "Mod", "The mod's id", 1) }
+    let ok: bool = !p.is_empty() && !u.typed("sn.version").is_empty() && (!bundles || !u.typed("sn.mod").is_empty())
+    if u.finish("Snooze", FILLED, ok, d.sent("snooze:$id")) {
+        u.change(id, "snooze", "PUT", "", obj(["snooze_release", obj(["project_id", quote(p), "mod_id", if bundles { quote(u.typed("sn.mod")) } else { "null" }, "version", quote(u.typed("sn.version"))])]), "Snoozed until the release", "shut")
+    }
+}
+/// `Tomorrow 09:00`, `Mon 09:00` or `Jan 12, 09:00`.
+pub fn clock_ahead(t: f64, now: f64) -> str needs { Canvas } {
+    let d: Date = local(t)
+    let n: i64 = d.days - local(now).days
+    if n == 0 { hours(d) } else if n == 1 { "Tomorrow ${hours(d)}" } else if n > 1 && n < 7 { "${WEEK[d.week.to_u64()]} ${hours(d)}" } else { "${month_name(d)} ${d.day}, ${hours(d)}" }
+}
+/// The same, inside a sentence.
+pub fn by_then(t: f64, now: f64) -> str needs { Canvas } { clock_ahead(t, now).replace("Tomorrow", "tomorrow") }
+priv fn in_bundles(d: Data, p: str) -> bool { for x in d.doc("/projects").items() { if x.s("id") == p { return x.s("release_source") == "oneclient_bundles" } }; false }
+
+/// Chips of the projects, the ticket's own first chosen.
+pub fn Ui.project_pick(mut u: Ui, d: Data, t: J, name: str) -> str needs { Canvas } {
+    u.need("/projects", 600.0)
+    let first: str = if t.l("project_ids").is_empty() { "" } else { t.l("project_ids")[0].text.clone() }
+    let at: str = u.pick(name, first)
+    let (names, words, on) = (Vec.new<str>(), Vec.new<str>(), Vec.new<bool>())
+    for p in d.doc("/projects").items() { if p.b("archived") { continue }; names.push(p.o("id")); words.push(p.o("name")); on.push(p.s("id") == at) }
+    u.title("Project")
+    if u.tags(name, names.view_of(), words.view_of(), on.view_of()) is .Some(x) { u.set(name, x) }
+    u.gap(4.0)
+    at
+}
+
+pub fn sheet_escalate(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    let t: view J = d.ticket(id)
+    u.need("/projects", 600.0)
+    if !t.has("escalated_at") {
+        let p: str = if t.l("project_ids").is_empty() { "" } else { d.project(t.l("project_ids")[0].text.clone()) }
+        u.sheet_title("Ask a developer", if p.is_empty() { "This ticket has no project yet. Set one first, so the right maintainer is asked." } else { "Asks the $p maintainers. The ticket stays with its owner." })
+        u.field("es.note", "What do they need to know?", "The question, and what was tried", 0)
+        if u.finish("Ask", FILLED, !p.is_empty(), d.sent("escalate:$id")) { let s: str = u.typed("es.note"); u.change(id, "escalate", "POST", "/escalate", if s.is_empty() { "{}" } else { obj(["note", quote(s)]) }, "Sent to the $p maintainers", "shut"); u.set("es.note", "") }
+        return
+    }
+    u.sheet_title("Pass the escalation on", "To another project's maintainers, or to one maintainer.")
+    let at: str = u.get("es.to").to_owned()
+    let (names, words, on) = (Vec.new<str>(), Vec.new<str>(), Vec.new<bool>())
+    let (who, called, picked) = (Vec.new<str>(), Vec.new<str>(), Vec.new<bool>())
+    for p in d.doc("/projects").items() {
+        if p.b("archived") { continue }
+        if !p.l("maintainer_ids").is_empty() { names.push("p${p.s("id")}"); words.push(p.o("name")); on.push(at == "p${p.s("id")}") }
+        for i in 0..p.l("maintainer_ids").len() {
+            let k: str = "u${p.l("maintainer_ids")[i].text}"
+            let there: bool = false
+            for x in who { if x == k { there = true } }
+            if there || p.l("maintainer_ids")[i].text == "${d.user}" { continue }
+            called.push(if i < p.l("maintainer_names").len() { p.l("maintainer_names")[i].text.clone() } else { d.person(number(p.l("maintainer_ids")[i].text).to_i64(), "#${p.l("maintainer_ids")[i].text}") })
+            picked.push(at == k)
+            who.push(k)
+        }
+    }
+    u.title("Project")
+    if u.tags("es.p", names.view_of(), words.view_of(), on.view_of()) is .Some(x) { u.set("es.to", x) }
+    u.title("Maintainer")
+    if u.tags("es.u", who.view_of(), called.view_of(), picked.view_of()) is .Some(x) { u.set("es.to", x) }
+    u.gap(12.0)
+    u.field("es.note", "Note (optional)", "What they need to know", 0)
+    if u.finish("Pass on", FILLED, !at.is_empty(), d.sent("escalate:$id")) {
+        let b: Vec<str> = if at.starts_with("p") { ["project_id", quote(at[1..].clone())] } else { ["user_id", at[1..].clone()] }
+        let s: str = u.typed("es.note")
+        if !s.is_empty() { b.push("note"); b.push(quote(s)) }
+        u.change(id, "escalate", "POST", "/escalate/pass", obj(b.view_of()), "Passed on", "shut")
+        u.set("es.note", ""); u.set("es.to", "")
+    }
+}
+
+/// Other ways to send what's in the box.
+pub fn sheet_send(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    let t: view J = d.ticket(id)
+    let some: bool = !u.typed("say:$id").is_empty() || u.picked(id) > 0
+    let m: May = may(d, t)
+    let who: str = player(t)
+    u.sheet_title("Send as", if some { "" } else { "The box is empty." })
+    let rows: Vec<(str, Row)> = []
+    if t.b("can_manage") && !m.closed {
+        rows.push(("resolve", act_row("Reply and resolve", "", I_CIRCLE_CHECK, GOOD)))
+        rows.push(("ask", act_row("Reply and ask if it's fixed", "$who gets buttons to say so.", I_THUMBS_UP, GOOD)))
+        if t.s("ownership") == "up_for_grabs" { rows.push(("triage", act_row("Reply without claiming", "", I_REPLY, INFO))) }
+        rows.push(("helper", act_row("Reply as a helper", "The owner stays the same.", I_USERS, INFO)))
+    }
+    if m.note { rows.push(("note", act_row("Note for the team", "Only staff see it.", I_LOCK, NOTE))) }
+    if m.whisper { rows.push(("whisper", act_row("Whisper to ${frost(t)}", "The player won't see it.", I_BOT, FROST))) }
+    let n: u64 = rows.len()
+    for i in 0..n {
+        let what: str = rows[i].0.clone()
+        rows[i].1.arrow = false
+        if u.row(key_s("sd", what), rows[i].1.clone(), i, n) { if some { u.acts.push(.Shut); u.acts.push(.Do { what: "say.$what", id: id.clone() }) } }
+    }
+    u.gap(10.0)
+    if some { if u.row(key("sd.empty"), Row { title: "Empty the box", icon: .Some(I_TRASH_2), tone: BAD, arrow: false }, 0, 1) { u.acts.push(.Shut); u.acts.push(.Do { what: "empty box", id: id.clone() }) } }
+}
+
+pub fn sheet_macros(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    let t: view J = d.ticket(id)
+    u.sheet_title("Macros", "")
+    u.search("mc.q", "Find a macro")
+    u.gap(10.0)
+    if !u.waits(d, "/macros", 300.0, 5, 62.0) { return }
+    let q: str = u.typed("mc.q").lower()
+    let all: view Vec<J> = d.doc("/macros").items()
+    let list: Vec<(u64, i64)> = []
+    for i in 0..all.len() {
+        let name: str = all[i].s("name").lower()
+        if !q.is_empty() && !name.contains(q) && !all[i].s("body").lower().contains(q) { continue }
+        // The ticket's own category first, then what's used most.
+        list.push((i, (if !q.is_empty() && name.starts_with(q) { 4_000_000 } else if !q.is_empty() && name.contains(q) { 2_000_000 } else { 0 }) + (if !t.s("category").is_empty() && all[i].s("category") == t.s("category") { 1_000_000 } else { 0 }) + all[i].n("uses")))
+    }
+    list.sort_by() { (a: (u64, i64), b: (u64, i64)) -> std.Ordering => if a.1 > b.1 { .Less } else if a.1 < b.1 { .Greater } else { .Equal } }
+    let n: u64 = list.len()
+    for i in 0..n {
+        let m: view J = all[list[i].0]
+        let mid_: str = m.o("id")
+        if u.row(key_s("mc", mid_), Row { title: m.o("name"), sub: "${if m.b("triage") { "Triage · " } else { "" }}${if m.has("actions.resolution") { "Resolves · " } else { "" }}${plain_text(m.o("body"))}", icon: .Some(I_ZAP), tone: if m.b("triage") { NOTE } else { INFO }, arrow: false, busy: d.sent("macro:$mid_") }, i, n) {
+            u.set("macro.for", id)
+            u.set("macro.name", m.o("name"))
+            u.acts.push(.Send(Ask { key: "macro:$mid_", method: "GET", path: "/macros/$mid_/render?ticket_id=$id", body: "", then: "macro $mid_" }))
+        }
+    }
+    if n == 0 { u.para("No macro matches.", 14.0, REG, LEFT, u.look.dim) }
+}
+
+/// What can be done with one message. `at` is `ticket/message`.
+pub fn sheet_message(mut u: Ui, d: Data, at: str) needs { Canvas } {
+    let (id, n) = halves(at)
+    let t: view J = d.ticket(id)
+    let m: view J = message_of(t, n)
+    let contact: bool = m.s("author_kind") == "contact"
+    let own: bool = m.s("author_kind") == "staff" && d.is_me(m.n("author_user_id"), m.o("author_name"))
+    let team: bool = m.s("author_kind") == "staff" || m.s("author_kind") == "agent" || m.s("author_kind") == "auto"
+    let gone: bool = m.has("deleted_at")
+    u.sheet_title(if contact { player(t) } else if m.s("author_name").is_empty() { frost(t) } else { m.o("author_name") }, "${date_time(iso(m.o("created_at")))} · ${channel_label(m.o("channel"))}")
+    let rows: Vec<(str, Row)> = []
+    rows.push(("copy", act_row("Copy text", "", I_COPY, INFO)))
+    rows.push(("quote", act_row("Quote in the box", "", I_REPLY, INFO)))
+    let was: str = ""
+    for e in t.l("events") { if e.s("kind") == "edit" && e.s("data.message_id") == n { was = e.o("data.previous") } }
+    if team && !gone && (d.can(P_ADMIN) || own && t.b("can_note")) { rows.push(("edit", act_row("Edit", "", I_PENCIL, INFO))) }
+    if m.s("author_kind") == "agent" && !gone && !m.has("flagged") && d.can(P_MANAGE) { rows.push(("flag", act_row("Flag this reply", "For the quality review", I_FLAG, NOTE))) }
+    if team && !gone && (d.can(P_ADMIN) || own && t.b("can_note") || m.s("author_kind") == "agent" && t.b("can_manage")) { rows.push(("delete", act_row("Delete", if m.b("on_discord") { "Also on Discord." } else { "" }, I_TRASH_2, BAD))) }
+    let c: u64 = rows.len()
+    for i in 0..c {
+        let what: str = rows[i].0.clone()
+        rows[i].1.arrow = false
+        if !u.row(key_s("m", what), rows[i].1.clone(), i, c) { continue }
+        match what {
+            "copy" => { u.acts.push(.Copy(m.o("content"))); u.acts.push(.Shut) },
+            "quote" => { u.acts.push(.Shut); u.acts.push(.Do { what: "quote", id: at.clone() }) },
+            "edit" => { u.set("edit.text", m.o("content")); u.acts.push(.Shut); u.sheet("edit", at) },
+            _ => { u.acts.push(.Shut); u.sheet(what, at) },
+        }
+    }
+    if !was.is_empty() { u.title("Before the edit"); u.para(was, 14.0, REG, LEFT, u.look.dim) }
+    if !contact && !m.s("author_account_name").is_empty() && m.s("author_account_name") != m.s("author_name") { u.gap(10.0); u.para("Account: ${m.s("author_account_name")}", 13.0, REG, LEFT, u.look.dim) }
+}
+/// `a/b` in two.
+pub fn halves(s: str) -> (str, str) { let i: u64 = try { s.find("/")? } catch { _ => return (s.clone(), "") }; (s[0..i].clone(), s[i + 1..].clone()) }
+pub fn message_of(t: J, id: str) -> view J { for m in t.l("messages") { if m.s("id") == id { return m } }; t }
+
+pub fn sheet_edit(mut u: Ui, d: Data, at: str) needs { Canvas } {
+    let (id, n) = halves(at)
+    u.sheet_title("Edit message", "The player sees the new text everywhere it was sent.")
+    u.field("edit.text", "", "", 0)
+    if u.finish("Save message", FILLED, !u.typed("edit.text").is_empty(), d.sent("edit:$id")) { u.change(id, "edit", "PUT", "/messages/$n", obj(["content", quote(u.typed("edit.text"))]), "Saved", "shut") }
+}
+pub fn sheet_delete(mut u: Ui, d: Data, at: str) needs { Canvas } {
+    let (id, n) = halves(at)
+    u.sheet_title("Delete message?", "The player won't see it any more. Staff still can.")
+    if u.finish("Delete", DANGER, true, d.sent("delete:$id")) { u.change(id, "delete", "DELETE", "/messages/$n", "", "Deleted", "shut") }
+}
+pub fn sheet_flag(mut u: Ui, d: Data, at: str) needs { Canvas } {
+    let (id, n) = halves(at)
+    let m: view J = message_of(d.ticket(id), n)
+    u.sheet_title("Flag this reply", "It goes to the quality review.")
+    let k: str = u.pick("flag.kind", "wrong")
+    let names: [str; 3] = ["wrong", "tone", "unsafe"]
+    let words: [str; 3] = ["Wrong", "Tone", "Unsafe"]
+    let hints: [str; 3] = ["The answer is incorrect", "Correct, but said badly", "Could hurt the player or break a rule"]
+    for i in 0..3u64 { if u.choice(key_s("fl", names[i]), words[i], hints[i], k == names[i], i, 3) { u.set("flag.kind", names[i]) } }
+    u.gap(8.0)
+    u.field("flag.note", "Note (optional)", "What was wrong with it", 0)
+    let back: bool = m.s("delivery") == "sent" && !m.b("internal")
+    if back { u.gap(8.0); if u.switch(key("fl.r"), "Also take it back", "The player won't see it any more.", .Some(I_ROTATE_CCW), u.on("flag.retract"), false, 0, 1) { u.flip("flag.retract") } }
+    if u.finish("Flag", DANGER, true, d.sent("flag:$n")) {
+        let b: Vec<str> = ["kind", quote(k), "retract", if back && u.on("flag.retract") { "true" } else { "false" }]
+        if !u.typed("flag.note").is_empty() { b.push("note"); b.push(quote(u.typed("flag.note"))) }
+        u.acts.push(.Send(Ask { key: "flag:$n", method: "POST", path: "/messages/$n/flag", body: obj(b.view_of()), note: "Flagged for review", then: "shut", stale: [ticket_path(id, ""), "/reviews", "/feed"] }))
+        u.set("flag.note", ""); u.set("flag.retract", "")
+    }
+}
+pub fn sheet_unsent(mut u: Ui, k: str) needs { Canvas } {
+    u.sheet_title("Not sent", "")
+    if u.row(key("un.a"), Row { title: "Try again", icon: .Some(I_SEND), arrow: false }, 0, 3) { u.acts.push(.Shut); u.acts.push(.Do { what: "send again", id: k.clone() }) }
+    if u.row(key("un.b"), Row { title: "Put it back in the box", icon: .Some(I_PENCIL), arrow: false }, 1, 3) { u.acts.push(.Shut); u.acts.push(.Do { what: "take back", id: k.clone() }) }
+    if u.row(key("un.c"), Row { title: "Throw it away", icon: .Some(I_TRASH_2), tone: BAD, arrow: false }, 2, 3) { u.acts.push(.Shut); u.acts.push(.Do { what: "forget message", id: k.clone() }) }
+}
+pub fn sheet_link(mut u: Ui, url: str) needs { Canvas } {
+    u.sheet_title("Open this link?", "")
+    u.para(url, 14.0, MED, LEFT, u.look.ink)
+    u.gap(14.0)
+    if u.row(key("ln.o"), Row { title: "Open", icon: .Some(I_EXTERNAL_LINK), arrow: false }, 0, 2) { u.acts.push(.Shut); u.acts.push(.Open(url.clone())) }
+    if u.row(key("ln.c"), Row { title: "Copy", icon: .Some(I_COPY), arrow: false }, 1, 2) { u.acts.push(.Shut); u.acts.push(.Copy(url.clone())) }
+}
+
+// ── what a ticket is filed under ────────────────────────────────────────────────────────────
+
+pub fn sheet_fields(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    u.sheet_title("Category, tags and priority", "Changes are saved right away.")
+    if !u.about(d, id) { return }
+    u.fields(d, d.ticket(id), id)
+}
+/// The fields of a ticket, each saved as it's tapped.
+pub fn Ui.fields(mut u: Ui, d: Data, t: J, id: str) needs { Canvas } {
+    let edit: bool = t.b("can_manage")
+    let (names, words, on) = (Vec.new<str>(), Vec.new<str>(), Vec.new<bool>())
+    for c in CATEGORIES { names.push(c.clone()); words.push(category_label(c)); on.push(t.s("category") == c) }
+    u.title("Category")
+    if u.tags("fd.c", names.view_of(), words.view_of(), on.view_of()) is .Some(x) { if edit { u.change(id, "category", "PUT", "", obj(["category", quote(x)]), "Category: ${category_label(x)}", "") } }
+    u.title("Status")
+    if u.chips("fd.s", ["open", "pending", "on_hold"], ["Open", "Pending", "On hold"], t.o("status")) is .Some(x) { if edit { u.change(id, "status", "PUT", "", obj(["status", quote(x)]), "Status: ${status_label(x)}", "") } }
+    u.title("Priority")
+    if u.chips("fd.p", ["0", "1"], ["Normal", "High"], if t.n("priority") > 0 { "1" } else { "0" }) is .Some(x) { if edit { u.change(id, "priority", "PUT", "", obj(["priority", x.clone()]), if x == "0" { "Normal priority" } else { "High priority" }, "") } }
+    u.need("/projects", 600.0)
+    let (pn, pw, po) = (Vec.new<str>(), Vec.new<str>(), Vec.new<bool>())
+    for p in d.doc("/projects").items() { let has: bool = t.holds("project_ids", p.s("id")); if p.b("archived") && !has { continue }; pn.push(p.o("id")); pw.push(p.o("name")); po.push(has) }
+    if !pn.is_empty() {
+        u.title("Projects")
+        if u.tags("fd.j", pn.view_of(), pw.view_of(), po.view_of()) is .Some(x) { if edit { u.change(id, "projects", "PUT", "", obj(["project_ids", flipped(t, "project_ids", x)]), "Projects saved", "") } }
+    }
+    u.title("Tags")
+    let (tn, to) = (Vec.new<str>(), Vec.new<bool>())
+    for x in t.l("tags") { tn.push(x.text.clone()); to.push(true) }
+    if u.tags("fd.t", tn.view_of(), tn.view_of(), to.view_of()) is .Some(x) { if edit { u.change(id, "tags", "PUT", "", obj(["tags", flipped(t, "tags", x)]), "Tag removed", "") } }
+    if edit {
+        u.gap(8.0)
+        if u.add_line("fd.tag", "Add a tag") { let x: str = u.typed("fd.tag").lower(); u.change(id, "tags", "PUT", "", obj(["tags", flipped(t, "tags", x)]), "Tag added", ""); u.acts.push(.Do { what: "empty", id: "fd.tag" }) }
+        u.title("Subject")
+        if u.add_line("fd.subject", title_of(t)) { u.change(id, "subject", "PUT", "", obj(["subject", quote(u.typed("fd.subject"))]), "Renamed", ""); u.acts.push(.Do { what: "empty", id: "fd.subject" }) }
+    }
+    u.title("Language")
+    let (ln, lw, lo) = (Vec.new<str>(), Vec.new<str>(), Vec.new<bool>())
+    let known: bool = false
+    for x in LANGUAGES { if t.s("language") == x { known = true }; ln.push(x.clone()); lw.push(language_label(x)); lo.push(t.s("language") == x) }
+    if !known && t.has("language") { ln.push(t.o("language")); lw.push(t.o("language")); lo.push(true) }
+    if u.tags("fd.l", ln.view_of(), lw.view_of(), lo.view_of()) is .Some(x) { if edit { u.change(id, "language", "PUT", "", obj(["language", if t.s("language") == x { "null" } else { quote(x) }]), "Language saved", "") } }
+    u.gap(6.0)
+}
+/// A list of a ticket with one value put in, or taken out if it was in.
+pub fn flipped(t: J, k: str, x: str) -> str {
+    let out: Vec<str> = []
+    for y in t.l(k) { if y.text != x { out.push(y.text.clone()) } }
+    if !t.holds(k, x) { out.push(x.clone()) }
+    quotes(out)
+}
+/// A field with a button that takes what was typed.
+pub fn Ui.add_line(mut u: Ui, name: str, hint: str) -> bool needs { Canvas } {
+    let w: f32 = u.wide
+    let y: f32 = u.y
+    u.wide = w - 58.0
+    u.field(name, "", hint, 1)
+    u.wide = w
+    let some: bool = !u.typed(name).is_empty()
+    u.knob(key_s("add", name), I_CHECK, u.x + w - 25.0, y + 25.0, 23.0, 20.0, if some { u.look.main } else { u.look.high }, if some { u.look.on_main } else { u.look.dim }) && some
+}
+
+pub fn sheet_requests(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    let t: view J = d.ticket(id)
+    u.sheet_title("Ask for files", "The player gets a message with how to send each one.")
+    let n: u64 = REQUESTS.len()
+    for i in 0..n {
+        let r: str = REQUESTS[i].clone()
+        let open: str = ""
+        let done: bool = false
+        for q in t.l("requests") { if q.s("kind") == r { if q.s("status") == "open" { open = q.o("id") } else if q.s("status") == "fulfilled" { done = true } } }
+        if u.switch(key_s("rq", r), request_label(r), if !open.is_empty() { "Asked, not sent yet" } else if done { "Sent before" } else { "" }, .Some(match r { "screenshot" => I_IMAGE, "spark_profile" => I_FLAME, "mod_list" => I_LAYERS, _ => I_FILE_TEXT }), !open.is_empty(), d.sent("rq.$r:$id"), i, n) {
+            if open.is_empty() { u.change(id, "rq.$r", "POST", "/requests", obj(["kinds", "[${quote(r)}]"]), "Asked for ${small(request_label(r))}", "") } else { u.change(id, "rq.$r", "DELETE", "/requests/$open", "", "Request cancelled", "") }
+        }
+    }
+}
+
+pub fn sheet_issue(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    let t: view J = d.ticket(id)
+    u.sheet_title("GitHub issue", "")
+    let n: u64 = t.l("issues").len()
+    for i in 0..n {
+        let x: view J = t.l("issues")[i]
+        if u.row(key_s("is", x.o("id")), Row { title: x.o("title"), sub: "${x.s("repo")}${if x.has("number") { " #${x.n("number")}" } else { "" }} · ${issue_state(x.o("state"))}", icon: .Some(I_CIRCLE_DOT), tone: issue_tone(x.o("state")) }, i, n) { u.acts.push(.Shut); u.go("issue", x.o("id")) }
+    }
+    if n > 0 { u.gap(10.0) }
+    let mode: str = u.pick("is.mode", "link")
+    if u.chips("is.mode", ["link", "new"], ["Link an issue", "File a new one"], mode) is .Some(x) { u.set("is.mode", x) }
+    u.gap(6.0)
+    u.need("/projects", 600.0)
+    let repo: str = ""
+    for p in d.doc("/projects").items() { if repo.is_empty() && t.holds("project_ids", p.s("id")) { repo = p.o("github_repo") } }
+    let at: str = u.pick("is.repo", repo)
+    let (names, on) = (Vec.new<str>(), Vec.new<bool>())
+    for p in d.doc("/projects").items() { let r: str = p.o("github_repo"); if r.is_empty() || p.b("archived") { continue }; let there: bool = false; for x in names { if x == r { there = true } }; if !there { on.push(at == r); names.push(r) } }
+    let words: Vec<str> = []
+    for x in names { let (_, r) = halves(x); words.push(r) }
+    u.title("Repository")
+    if u.tags("is.repo", names.view_of(), words.view_of(), on.view_of()) is .Some(x) { u.set("is.repo", x) }
+    u.gap(10.0)
+    if mode == "link" {
+        u.field("is.number", "Issue number", "123", 2)
+        let num: i64 = number(u.typed("is.number")).to_i64()
+        if u.finish("Link", FILLED, num > 0 && !at.is_empty(), d.sent("issue:$id")) { u.change(id, "issue", "POST", "/issue-link", obj(["repo", quote(at), "number", "$num"]), "Linked to $at #$num", "shut"); u.acts.push(.Again("/issues")) }
+        return
+    }
+    u.field("is.title", "Title", "What's broken, in one line", 1); u.gap(8.0)
+    u.field("is.summary", "Summary", "What happens, and to whom", 0); u.gap(8.0)
+    u.field("is.steps", "Steps, one a line", "Open the game", 0); u.gap(8.0)
+    u.field("is.expected", "Expected", "What should happen", 0); u.gap(8.0)
+    u.field("is.actual", "Actual", "What happens instead", 0); u.gap(8.0)
+    if u.get("is.versions").is_empty() && u.focus != "is.versions" { let v: str = version_line(t); if !v.is_empty() { u.set("is.versions", v) } }
+    u.field("is.versions", "Versions", "Minecraft, loader, mod", 0)
+    u.gap(6.0)
+    u.para("Leave out player names, IDs and server addresses. The issue is public.", 12.5, REG, LEFT, u.look.on_note)
+    let steps: Vec<str> = []
+    for s in u.get("is.steps").lines() { if !s.trim().is_empty() { steps.push(s.trim()) } }
+    let ok: bool = !at.is_empty() && !steps.is_empty()
+    for k in ["is.title", "is.summary", "is.expected", "is.actual", "is.versions"] { if u.typed(k).is_empty() { ok = false } }
+    if u.finish("File issue", FILLED, ok, d.sent("issue:$id")) {
+        let f: str = obj(["title", quote(u.typed("is.title")), "summary", quote(u.typed("is.summary")), "steps", quotes(steps), "expected", quote(u.typed("is.expected")), "actual", quote(u.typed("is.actual")), "versions", quote(u.typed("is.versions")), "logs", "null", "log_attachment_id", "null", "problem_areas", "null"])
+        u.change(id, "issue", "POST", "/github-issue", obj(["repo", quote(at), "fields", f]), "Issue filed", "filed")
+        u.acts.push(.Again("/issues"))
+    }
+}
+pub fn issue_state(s: str) -> str { match s { "draft" => "Draft", "open" => "Open", "closed_completed" => "Fixed", "closed_not_planned" => "Not planned", "closed_duplicate" => "Duplicate", _ => capital(plain(s)) } }
+pub fn issue_tone(s: str) -> u8 { match s { "draft" => NOTE, "open" => GOOD, "closed_completed" => FROST, _ => PLAIN } }
+/// The versions a player runs, in one line.
+pub fn version_line(t: J) -> str {
+    let out: Vec<str> = []
+    let c: str = if t.has("client_info") { "client_info" } else { "log_summary" }
+    let mc: str = if t.has("client_info.mc_version") { t.o("client_info.mc_version") } else { t.o("log_summary.minecraft_version") }
+    if !mc.is_empty() { out.push("Minecraft $mc") }
+    if t.has("$c.loader") { out.push(capital(t.o("$c.loader"))) }
+    for m in t.l("client_info.polyfrost_mods") { out.push("${m.s("id")} ${m.s("version")}") }
+    if t.has("$c.os") { out.push(t.o("$c.os")) }
+    let s: str = ""
+    for i in 0..out.len() { if i > 0 { s.push(", ") }; s.push(out[i]) }
+    s
+}
+
+pub fn sheet_incident(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    u.sheet_title("Add to an incident", "The player gets the incident's public message.")
+    let p: str = "/incidents?status=active"
+    if !u.waits(d, p, 60.0, 3, 62.0) { return }
+    let all: view Vec<J> = d.doc(p).items()
+    for i in 0..all.len() {
+        let x: view J = all[i]
+        if u.row(key_s("in", x.o("id")), Row { title: x.o("title"), sub: count(x.n("ticket_count"), "ticket", "tickets"), icon: .Some(I_TRIANGLE_ALERT), tone: NOTE, arrow: false, busy: d.sent("incident:$id") }, i, all.len()) {
+            u.acts.push(.Send(Ask { key: "incident:$id", method: "POST", path: "/incidents/${x.s("id")}/tickets", body: obj(["ticket_ids", "[${quote(id)}]"]), note: "Added to the incident", then: "shut", stale: ["/incidents", "/tickets", "/feed"] }))
+        }
+    }
+    if all.is_empty() { u.para("No incident is active.", 14.0, REG, LEFT, u.look.dim) }
+    u.gap(12.0)
+    if u.button(key("in.new"), "New incident", .Some(I_PLUS), u.x, u.y, u.wide, 48.0, GREY, false) { u.forget("inc."); u.set("inc.title", title_of(d.ticket(id))); u.set("inc.ticket", id); u.acts.push(.Shut); u.go("incident edit", "") }
+    u.gap(52.0)
+}
+
+pub fn sheet_release(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    let t: view J = d.ticket(id)
+    u.sheet_title("Tell the player about a release", "They get a message once this version reaches them. It works on solved tickets too.")
+    for w in t.l("release_watches") {
+        if w.has("fired_at") { continue }
+        let x: str = w.o("id")
+        if u.row(key_s("rw", x), Row { title: "${d.project(w.o("project_id"))} ${w.s("version")}", sub: "Tap to remove", icon: .Some(I_ROCKET), arrow: false, busy: d.sent("rw.$x:$id") }, 0, 1) { u.change(id, "rw.$x", "DELETE", "/release-watches/$x", "", "Removed", "") }
+        u.gap(6.0)
+    }
+    let p: str = u.project_pick(d, t, "rw.project")
+    u.gap(8.0)
+    u.field("rw.version", "Version", "1.4.32", 1)
+    let bundles: bool = in_bundles(d, p)
+    if bundles { u.gap(8.0); u.field("rw.mod", "Mod", "The mod's id", 1) }
+    u.gap(8.0)
+    u.field("rw.message", "Message (optional)", "Empty sends the project's own", 0)
+    if u.finish("Save", FILLED, !p.is_empty() && !u.typed("rw.version").is_empty() && (!bundles || !u.typed("rw.mod").is_empty()), d.sent("rw:$id")) {
+        let b: Vec<str> = ["project_id", quote(p), "version", quote(u.typed("rw.version"))]
+        if bundles { b.push("mod_id"); b.push(quote(u.typed("rw.mod"))) }
+        if !u.typed("rw.message").is_empty() { b.push("message"); b.push(quote(u.typed("rw.message"))) }
+        u.change(id, "rw", "POST", "/release-watches", obj(b.view_of()), "The player will be told", "shut")
+        u.set("rw.version", ""); u.set("rw.message", "")
+    }
+}
+
+pub fn sheet_split(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    let ids: Vec<str> = []
+    for m in d.ticket(id).l("messages") { if u.on("pick:$id:${m.n("id")}") { ids.push("${m.n("id")}") } }
+    u.sheet_title("Move ${count(ids.len().to_i64(), "message", "messages")}", "They go to a new ticket of the same player.")
+    u.field("split.subject", "Subject (optional)", "Taken from the first message if empty", 1)
+    if u.finish("Move", FILLED, !ids.is_empty(), d.sent("split:$id")) {
+        let s: str = "["
+        for i in 0..ids.len() { if i > 0 { s.push(",") }; s.push(ids[i]) }
+        s.push("]")
+        let b: Vec<str> = ["message_ids", s]
+        if !u.typed("split.subject").is_empty() { b.push("subject"); b.push(quote(u.typed("split.subject"))) }
+        u.change(id, "split", "POST", "/split", obj(b.view_of()), "", "split")
+        u.set("split.subject", "")
+    }
+}
+
+pub fn sheet_merge(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    let t: view J = d.ticket(id)
+    u.sheet_title("Merge into another ticket", "This ticket closes as Duplicate. Its links, watches and requests move over, and the player is told.")
+    let at: str = u.get("mg.id").to_owned()
+    let p: str = "/tickets${query(["q", player(t)])}"
+    u.need(p, 60.0)
+    u.field("mg.n", "Ticket number", "Only the same player's tickets", 2)
+    u.gap(8.0)
+    let num: i64 = number(u.typed("mg.n")).to_i64()
+    let q: str = if num > 0 { "/tickets${query(["q", "#$num"])}" } else { p.clone() }
+    u.need(q, 60.0)
+    let shown: u64 = 0
+    for path in [q.clone(), p.clone()] {
+        if shown > 0 { break }
+        for i in 0..d.doc(path).items().len() {
+            let x: view J = d.doc(path).items()[i]
+            if x.s("id") == id || x.s("contact_id") != t.s("contact_id") || x.s("status") == "closed" || num > 0 && x.n("number") != num { continue }
+            shown += 1
+            if u.choice(key_s("mg", x.o("id")), title_of(x), "#${x.n("number")} · ${status_label(x.o("status"))} · ${ago(active_at(x), u.now)}", at == x.s("id"), 0, 1) { u.set("mg.id", x.o("id")) }
+            u.gap(3.0)
+        }
+    }
+    if shown == 0 && !d.loading(q) { u.para(if num > 0 { "No open ticket #$num of this player." } else { "This player has no other open ticket." }, 13.5, REG, LEFT, u.look.dim) }
+    if u.finish("Merge", DANGER, !at.is_empty(), d.sent("merge:$id")) { u.change(id, "merge", "POST", "/merge", obj(["into", quote(at)]), "Merged", "merged"); }
+}
+
+pub fn sheet_privacy(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    let t: view J = d.ticket(id)
+    let who: str = player(t)
+    let blocked: bool = t.has("contact.blocked_until") || t.has("contact.block_reason")
+    u.sheet_title(who, if blocked { "Blocked${if t.has("contact.blocked_until") { " until ${date_time(iso(t.o("contact.blocked_until")))}" } else { "" }}${if t.s("contact.block_reason").is_empty() { "" } else { ": ${t.s("contact.block_reason")}" }}" } else { "" })
+    let c: str = t.o("contact.id")
+    let rows: Vec<(str, Row)> = []
+    rows.push(if blocked { ("unblock", act_row("Unblock", "", I_CIRCLE_CHECK, GOOD)) } else { ("block", act_row("Block", "They get one reply, then nothing.", I_BAN, BAD)) })
+    if t.has("contact.discord_user_id") && t.s("contact.linked") == "false" { rows.push(("button", act_row("Send the link button", "So they can link their Minecraft account.", I_LINK, INFO))) }
+    if d.can(P_ADMIN) { rows.push(("export", act_row("Export their data", "", I_DOWNLOAD, INFO))); rows.push(("erase", act_row("Delete their data", "For a privacy request. It can't be undone.", I_TRASH_2, BAD))) }
+    let n: u64 = rows.len()
+    for i in 0..n {
+        let what: str = rows[i].0.clone()
+        if !u.row(key_s("pv", what), rows[i].1.clone(), i, n) { continue }
+        match what {
+            "unblock" => u.acts.push(.Send(Ask { key: "block:$c", method: "DELETE", path: "/contacts/$c/block", body: "", note: "$who is unblocked", then: "shut", stale: ["/tickets"] })),
+            "button" => u.acts.push(.Send(Ask { key: "link:$c", method: "POST", path: "/contacts/$c/link", body: obj(["ticket_id", quote(id)]), note: "Link button sent", then: "shut", stale: [ticket_path(id, "")] })),
+            _ => { u.acts.push(.Shut); u.sheet(what, id) },
+        }
+    }
+}
+pub fn sheet_block(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    let t: view J = d.ticket(id)
+    let c: str = t.o("contact.id")
+    u.sheet_title("Block ${player(t)}", "They get one reply, then nothing. Their open tickets are resolved.")
+    let days: str = u.pick("bl.days", "7")
+    if u.chips("bl.days", ["1", "7", "30", "90", "0"], ["1 day", "7 days", "30 days", "90 days", "For good"], days) is .Some(x) { u.set("bl.days", x) }
+    u.title("Resolve open tickets as")
+    let as_: str = u.pick("bl.as", "spam")
+    let (names, words, on) = (Vec.new<str>(), Vec.new<str>(), Vec.new<bool>())
+    for r in RESOLUTIONS { if r == "third_party_mod" || r == "bug_filed" { continue }; names.push(r.clone()); words.push(resolution_label(r)); on.push(as_ == r) }
+    if u.tags("bl.as", names.view_of(), words.view_of(), on.view_of()) is .Some(x) { u.set("bl.as", x) }
+    u.gap(10.0)
+    u.field("bl.why", "Reason", "Staff see it. The player doesn't.", 0)
+    if u.finish("Block", DANGER, !u.typed("bl.why").is_empty(), d.sent("block:$c")) {
+        let n: f64 = number(days)
+        u.acts.push(.Send(Ask { key: "block:$c", method: "PUT", path: "/contacts/$c/block", body: obj(["until", if n > 0.0 { quote(iso_text(u.now + n * DAY)) } else { "null" }, "reason", quote(u.typed("bl.why")), "resolution", quote(as_)]), note: "${player(t)} is blocked", then: "shut", stale: ["/tickets", "/feed"] }))
+        u.set("bl.why", "")
+    }
+}
+pub fn sheet_export(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    let t: view J = d.ticket(id)
+    let c: str = t.o("contact.id")
+    u.sheet_title("Export ${player(t)}'s data", "It takes a while. The file is there for a few days.")
+    u.field("xp.why", "Reason", "Who asked for it, and how", 0)
+    if u.finish("Start export", FILLED, !u.typed("xp.why").is_empty(), d.sent("export:$c")) { u.acts.push(.Send(Ask { key: "export:$c", method: "POST", path: "/contacts/$c/export", body: obj(["reason", quote(u.typed("xp.why"))]), note: "Export started", stale: ["/contacts"] })); u.set("xp.why", "") }
+    let p: str = "/contacts/$c/exports"
+    u.need(p, 10.0)
+    let all: view Vec<J> = d.doc(p).items()
+    if !all.is_empty() { u.title("Exports") }
+    for i in 0..all.len() {
+        let x: view J = all[i]
+        if u.row(key_s("xp", x.o("id")), Row { title: match x.o("status") { "ready" => "Ready", "running" => "Running", "failed" => "Failed", _ => "Expired" }, sub: "${ago(iso(x.o("created_at")), u.now)} · ${x.s("reason")}", icon: .Some(I_DOWNLOAD), tone: if x.s("status") == "ready" { GOOD } else { PLAIN }, arrow: x.s("status") == "ready" }, i, all.len()) {
+            if x.has("url") { u.acts.push(.Open(x.o("url"))) } else if x.s("status") == "ready" { u.acts.push(.Send(Ask { key: "xp:${x.s("id")}", method: "GET", path: "/exports/${x.s("id")}", body: "", then: "open url" })) }
+        }
+    }
+}
+pub fn sheet_erase(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    let t: view J = d.ticket(id)
+    let who: str = player(t)
+    u.sheet_title("Delete ${who}'s data?", "Use this for a privacy request or an account deletion. It removes them from every ticket and can't be undone.")
+    u.field("er.name", "Type their name to confirm", who, 1)
+    let b: Vec<str> = []
+    if t.has("user.id") { b.push("user_id"); b.push("${t.n("user.id")}") }
+    if t.has("contact.discord_user_id") { b.push("discord_user_id"); b.push(quote(t.o("contact.discord_user_id"))) }
+    if u.finish("Delete their data", DANGER, u.typed("er.name") == who && !b.is_empty(), d.sent("erase:$id")) { u.acts.push(.Send(Ask { key: "erase:$id", method: "POST", path: "/privacy/deletions", body: obj(b.view_of()), note: "Their data is deleted", then: "shut", stale: ["/"] })); u.set("er.name", "") }
+}

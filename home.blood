@@ -1,0 +1,327 @@
+/// The first page, the feed, and the page that leads to everything else.
+namespace support
+
+priv const CLAIMED: str = "/tickets?ownership=mine"
+/// How many a list has, as far as it's loaded.
+priv fn some(d: Data, path: str) -> str { if !d.has(path) { return "" }; let n: u64 = d.doc(path).items().len(); if d.doc(path).s("next").is_empty() { "$n" } else { "$n+" } }
+
+/// Which of our tickets should be answered next: one whose player waits, soonest to be released first.
+priv fn next_up(d: Data, now: f64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let at: f64 = 1.0e18
+    let all: view Vec<J> = d.doc(CLAIMED).items()
+    for i in 0..all.len() {
+        if all[i].s("status") != "open" || iso(all[i].o("snoozed_until")) > now { continue }
+        let r: f64 = release_at(all[i], now)
+        let by: f64 = if r > 0.0 { r } else { active_at(all[i]) + 40.0 * HOUR }
+        if by < at { at = by; best = .Some(i) }
+    }
+    best
+}
+
+/// Says that live updates are gone, when they are.
+pub fn Ui.offline(mut u: Ui, d: Data) needs { Canvas } {
+    if d.live || d.retry <= 0.0 { return }
+    let _ = u.banner(key("off"), "", "No live updates right now. Trying again${if d.retry > u.t + 1.0 { " in ${std.f64.ceil(d.retry - u.t).to_i64()} s" } else { "" }}.", I_CLOUD_OFF, NOTE, "", false)
+    u.gap(8.0)
+}
+
+pub fn page_home(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    let l: Look = u.look
+    u.banner_title("Home")
+    let ty: f32 = u.top + 34.0
+    let name: str = d.name().to_owned()
+    if u.tap(key("h.me"), u.w - 60.0, ty - 24.0, 52.0, 48.0) { u.go("status", "") }
+    u.head(d, d.me.o("uuid"), if name.is_empty() { "?" } else { name.clone() }, u.w - 52.0, ty - 18.0, 36.0)
+    if u.knob(key("h.find"), I_SEARCH, u.w - 84.0, ty, 20.0, 21.0, 0, l.ink) { u.acts.push(.Tab("tickets")); u.acts.push(.Focus("find.q")) }
+    u.begin(p.key)
+    u.offline(d)
+    u.need("/me/status", 60.0)
+    u.need("/feed", 60.0)
+    u.need("/projects", 600.0)
+    let s: view J = d.doc("/me/status")
+    let away: bool = iso(s.o("away_until")) > u.now
+    if away { if u.banner(key("h.away"), "You're away", "Until ${by_then(iso(s.o("away_until")), u.now)}. New tickets aren't assigned to you.", I_MOON, NOTE, "I'm back", d.sent("away")) { u.acts.push(.Send(Ask { key: "away", method: "PUT", path: "/me/status", body: "{\"away_until\":null}", note: "You're available again", stale: ["/me/status", "/staff"] })) }; u.gap(10.0) }
+
+    if d.views() {
+        u.need(CLAIMED, 45.0)
+        let claims: str = if d.has("/me/status") { "${s.n("claims")} of ${s.n("max_claims")} claims" } else { "" }
+        let (x, y, w) = (u.x, u.y, u.wide)
+        if next_up(d, u.now) is .Some(i) {
+            let t: view J = d.doc(CLAIMED).items()[i]
+            let id: str = t.o("id")
+            let b: u64 = u.lay(key_s("hero", title_of(t)), title_of(t), w - 40.0, 22.0, BOLD, false)
+            let th: f32 = std.num.min(u.blocks[b].h, 62.0 * l.font)
+            let h: f32 = 148.0 + th
+            u.y += h
+            if u.sees(y, h) {
+                let me: u64 = key("h.next")
+                if u.f.hot == me && u.f.drag == 0 { u.need(ticket_path(id, ""), 15.0) }
+                if u.tap(me, x, y, w, h) { u.go("ticket", id) }
+                Canvas.rect(x, y, w, h, 28.0, l.pick)
+                let g: f32 = u.glow(me)
+                if g > 0.01 { Canvas.rect(x, y, w, h, 28.0, faint(l.ink, 0.08 * g)) }
+                let _ = u.line("Your next ticket", x + 20.0, y + 27.0, w * 0.55, 13.0, SEMI, l.on_pick)
+                u.mid(claims, x + w - 20.0, y + 27.0, 12.5, MED, RIGHT, faint(l.on_pick, 0.8))
+                u.push_cut(x + 20.0, y + 44.0, w - 40.0, th)
+                u.block(b, x + 20.0, y + 45.0, LEFT, l.on_pick)
+                u.pop_cut()
+                let gone: f64 = release_at(t, u.now)
+                let _ = u.line("#${t.n("number")} · ${player(t)} · ${ago(active_at(t), u.now)}", x + 20.0, y + 60.0 + th, w - 40.0, 13.0, REG, faint(l.on_pick, 0.85))
+                let bw: f32 = 142.0 * l.font
+                Canvas.rect(x + 20.0, y + h - 60.0, bw, 42.0, 21.0, l.main)
+                u.mid("Open ticket", x + 20.0 + bw / 2.0, y + h - 39.0, 14.5, BOLD, MID, l.on_main)
+                if gone > 0.0 && gone - u.now < 12.0 * HOUR { let _ = u.badge("Releases in ${until(gone, u.now)}", x + 30.0 + bw, y + h - 39.0, if gone - u.now < 3.0 * HOUR { BAD } else { NOTE }, .Some(I_CLOCK)) }
+            }
+        } else if d.has(CLAIMED) {
+            let free: u64 = d.doc("/tickets?ownership=up_for_grabs").items().len()
+            u.y += 132.0
+            if u.tap(key("h.none"), x, y, w, 132.0) { u.set("queue", "up_for_grabs"); u.acts.push(.Tab("tickets")) }
+            Canvas.rect(x, y, w, 132.0, 28.0, l.pick)
+            let g: f32 = u.glow(key("h.none"))
+            if g > 0.01 { Canvas.rect(x, y, w, 132.0, 28.0, faint(l.ink, 0.08 * g)) }
+            Canvas.icon(I_CIRCLE_CHECK, x + 20.0, y + 18.0, 20.0, l.on_pick)
+            u.mid(claims, x + w - 20.0, y + 28.0, 12.5, MED, RIGHT, faint(l.on_pick, 0.8))
+            let _ = u.line("You're caught up", x + 20.0, y + 62.0, w - 40.0, 22.0, BOLD, l.on_pick)
+            let _ = u.line(if free == 0 { "None of your tickets wait for an answer." } else { "${count(free.to_i64(), "ticket waits", "tickets wait")} for someone to take it" }, x + 20.0, y + 88.0, w - 60.0, 13.5, REG, faint(l.on_pick, 0.85))
+            Canvas.icon(I_ARROW_RIGHT, x + w - 42.0, y + 88.0, 22.0, l.on_pick)
+        } else if d.bad(CLAIMED).is_empty() { Canvas.rect(x, y, w, 160.0, 28.0, l.card); u.moving = true; u.y += 160.0 } else { u.failed(d, CLAIMED) }
+
+        u.gap(10.0)
+        // The day, UTC, so that the address stays the same and what was loaded is found again.
+        let since: str = "/stats?from=${enc(iso_text(std.f64.floor(u.now / DAY) * DAY - 30.0 * DAY))}"
+        u.need(since, 900.0)
+        for q in ["up_for_grabs", "escalated", "live"] { u.need("/tickets${queue_path(q)}", 60.0) }
+        let names: [str; 6] = ["mine", "up_for_grabs", "escalated", "open", "live", "stats"]
+        let words: [str; 6] = ["Mine", "Unassigned", "Escalated", "Open", "Frost live", "Last 30 days"]
+        let icons: [u32; 6] = [I_USER, I_HAND, I_CHEVRONS_UP, I_INBOX, I_BOT, I_CHART_COLUMN]
+        let tw: f32 = (w - 5.0) / 3.0
+        for i in 0..6u64 {
+            let cx: f32 = x + (i % 3).to_f32() * (tw + 2.5)
+            let cy: f32 = u.y + (i / 3).to_f32() * 86.5
+            let me: u64 = key_s("tile", names[i])
+            if u.tap(me, cx, cy, tw, 84.0) { match names[i] { "stats" => u.go("stats", ""), "live" => u.go("live", ""), _ => { u.set("queue", names[i]); u.set("find.q", ""); u.set("find.sent", ""); u.acts.push(.Tab("tickets")) } } }
+            let r: f32 = 22.0
+            Canvas.corners(cx, cy, tw, 84.0, if i == 0 { r } else { 6.0 }, if i == 2 { r } else { 6.0 }, if i == 5 { r } else { 6.0 }, if i == 3 { r } else { 6.0 }, l.card)
+            let g: f32 = u.glow(me)
+            if g > 0.01 { Canvas.rect(cx, cy, tw, 84.0, 6.0, faint(l.ink, 0.09 * g)) }
+            let n: str = match names[i] { "open" => if d.has(since) { "${d.doc(since).n("open_count")}" } else { "" }, "stats" => if d.has(since) { "${d.doc(since).n("created")}" } else { "" }, "mine" => some(d, CLAIMED), _ => some(d, "/tickets${queue_path(names[i])}") }
+            let hot: bool = n != "0" && !n.is_empty() && (i == 1 || i == 2)
+            u.mid(if n.is_empty() { "–" } else { n }, cx + 14.0, cy + 30.0, 25.0, BOLD, LEFT, if hot { l.main } else { l.ink })
+            Canvas.icon(icons[i], cx + tw - 30.0, cy + 14.0, 16.0, l.dim)
+            let _ = u.line(words[i], cx + 14.0, cy + 61.0, tw - 20.0, 12.0, MED, l.dim)
+        }
+        u.y += 86.5 + 84.0
+    }
+
+    let feed: view Vec<J> = d.doc("/feed").items()
+    if u.heading(key("h.feed"), "Needs attention", if feed.is_empty() { "" } else { "Feed" }) { u.acts.push(.Tab("feed")) }
+    if u.waits(d, "/feed", 60.0, 3, 78.0) {
+        let order: Vec<u64> = feed_order(d)
+        let n: u64 = std.num.min(4, order.len())
+        for i in 0..n { u.feed_row(d, feed[order[i]], i, n) }
+        if n == 0 { let _ = u.row(key("h.calm"), Row { title: "All clear", sub: "No ticket or alert needs a person.", icon: .Some(I_CIRCLE_CHECK), tone: GOOD, arrow: false }, 0, 1) }
+    }
+
+    if d.views() {
+        u.need("/staff", 90.0)
+        let team: view Vec<J> = d.doc("/staff").items()
+        if !team.is_empty() {
+            let here: i64 = 0
+            for m in team { if !m.b("away") { here += 1 } }
+            let _ = u.heading(key("h.team"), "Support team", "")
+            u.mid("$here available", u.x + u.wide - 4.0, u.y - 21.0, 13.0, MED, RIGHT, l.dim)
+            let side: u64 = key("h.side")
+            let at: f32 = u.roll(side, SIDE, u.x - 14.0, u.y, u.wide + 28.0, 116.0) + 14.0
+            let x0: f32 = at
+            for m in team {
+                let out: bool = m.b("away")
+                Canvas.rect(at, u.y, 88.0, 116.0, 20.0, l.card)
+                u.head(d, m.o("uuid"), m.o("name"), at + 24.0, u.y + 14.0, 40.0)
+                Canvas.rect(at + 55.0, u.y + 45.0, 14.0, 14.0, 7.0, l.card)
+                Canvas.rect(at + 57.0, u.y + 47.0, 10.0, 10.0, 5.0, if out { l.on_note } else { l.on_good })
+                let t: str = u.fit(m.o("name"), 12.5, SEMI, 78.0)
+                u.mid(t, at + 44.0, u.y + 74.0, 12.5, SEMI, MID, l.ink)
+                u.mid(if out { "Away" } else { count(m.n("claims"), "claim", "claims") }, at + 44.0, u.y + 94.0, 11.5, REG, MID, l.dim)
+                at += 92.0
+            }
+            u.unroll(side, at - 4.0 - x0 + 28.0)
+            u.y += 116.0
+        }
+        let _ = u.heading(key("h.quick"), "Go to", "")
+        u.need("/incidents?status=active", 120.0)
+        let live: i64 = d.doc("/incidents?status=active").items().len().to_i64()
+        if u.row(key("h.inc"), Row { title: "Incidents", sub: if live == 0 { "None active" } else { "$live active" }, icon: .Some(I_TRIANGLE_ALERT), tone: if live > 0 { BAD } else { PLAIN } }, 0, 3) { u.go("incidents", "") }
+        if u.row(key("h.watch"), Row { title: "Watching", sub: "Tickets you follow", icon: .Some(I_EYE), tone: FROST }, 1, 3) { u.set("queue", "watching"); u.acts.push(.Tab("tickets")) }
+        if u.row(key("h.review"), Row { title: "Quality review", sub: "Frost's replies to judge", icon: .Some(I_BADGE_CHECK), tone: GOOD }, 2, 3) { u.go("reviews", "") }
+    }
+    u.end()
+}
+
+// ── the feed ────────────────────────────────────────────────────────────────────────────────
+
+/// Overdue tickets first, longest wait on top, then as the backend sent them.
+pub fn feed_order(d: Data) -> Vec<u64> {
+    let feed: view Vec<J> = d.doc("/feed").items()
+    let late: Vec<(u64, f64)> = []
+    let out: Vec<u64> = []
+    for i in 0..feed.len() { if feed[i].has("ticket.overdue") { late.push((i, iso(feed[i].o("ticket.waiting_since")))) } }
+    late.sort_by() { (a: (u64, f64), b: (u64, f64)) -> std.Ordering => if a.1 < b.1 { .Less } else if a.1 > b.1 { .Greater } else { .Equal } }
+    for x in late { out.push(x.0) }
+    for i in 0..feed.len() { if !feed[i].has("ticket.overdue") { out.push(i) } }
+    out
+}
+
+priv fn reason_text(d: Data, f: J, r: str) -> (str, u32, u8) {
+    let t: str = f.o("ticket.summary.handoff_reason")
+    let off: str = if t.is_empty() { "" } else { "Handed off: ${small(handoff_label(t))}" }
+    match r {
+        "up_for_grabs" => (if off.is_empty() { "Up for grabs" } else { off }, I_HAND, INFO),
+        "handed_off" => (if off.is_empty() { "Handed off" } else { off }, I_HAND, NOTE),
+        "escalated" => { let p: str = d.projects(f, "ticket.summary.project_ids"); ("Escalated to ${if p.is_empty() { "a maintainer" } else { p }}${if f.s("ticket.asked.name").is_empty() { "" } else { " · asked ${f.s("ticket.asked.name")}" }}", I_CHEVRONS_UP, FROST) },
+        "flagged" => ("Flagged${if f.s("ticket.flag.by_name").is_empty() { "" } else { " by ${f.s("ticket.flag.by_name")}" }}${if f.s("ticket.flag.kind").is_empty() { "" } else { ": ${f.s("ticket.flag.kind")}" }}", I_FLAG, BAD),
+        "agent_paused" => (if t.is_empty() { "Frost is paused" } else { "Frost stopped: ${small(handoff_label(t))}" }, I_PAUSE, NOTE),
+        "draft_ready" => ("Frost's reply waits for you", I_SPARKLES, FROST),
+        "link_approval" => ("Frost wants to send a link", I_LINK, NOTE),
+        "" => ("Needs a person", I_USER, INFO),
+        _ => (capital(plain(r)), I_USER, INFO),
+    }
+}
+
+/// One thing of the feed. A tap opens it, and its button does the likely thing.
+pub fn Ui.feed_row(mut u: Ui, d: Data, f: J, i: u64, n: u64) needs { Canvas } {
+    let l: Look = u.look
+    if f.s("kind") == "alert" {
+        let k: str = f.o("alert.kind")
+        let id: str = f.o("alert.id")
+        let s: str = alert_line(f)
+        let issue: str = f.o("alert.data.issue_id")
+        let t: str = f.o("alert.data.ticket_id")
+        if u.row(key_s("fa", id), Row { title: alert_label(k), sub: "${if s.is_empty() { "" } else { "$s · " }}${ago(iso(f.o("alert.created_at")), u.now)}", icon: .Some(if k == "issue_alert" { I_CIRCLE_DOT } else { I_TRIANGLE_ALERT }), tone: BAD, arrow: !issue.is_empty() || !t.is_empty() || k == "incident_candidate", full: true }, i, n) {
+            if !issue.is_empty() { u.go("issue", issue) } else if !t.is_empty() { u.go("ticket", t) } else if k == "incident_candidate" { u.go("incidents", "") }
+        }
+        return
+    }
+    // By hand: a dotted name into the item gives the ticket.
+    let .Some(t) = f.at("ticket.summary") else { return }
+    let id: str = t.o("id")
+    let k: f32 = l.font
+    let h: f32 = 36.0 + 42.0 * k
+    let (x, y, w) = (u.x, u.y, u.wide)
+    u.y += h + (if i + 1 == n { 0.0 } else { 2.5 })
+    if !u.sees(y, h) { return }
+    let me: u64 = key_s("ft", id)
+    if u.f.hot == me && u.f.drag == 0 { u.need(ticket_path(id, ""), 15.0) }
+    match u.tap_hold(me, x, y, w, h) { 1 => u.go("ticket", id), 2 => u.sheet("quick", id), _ => {} }
+    let first: str = ""
+    for r in f.l("ticket.reasons") { first = r.text.clone(); break }
+    let (why_, icon, tone) = reason_text(d, f, first)
+    let late: bool = f.has("ticket.overdue")
+    u.card(x, y, w, h, i, n, l.card)
+    u.shine(me, x, y, w, h, i, n)
+    u.disc(icon, x + 32.0, y + h / 2.0, 19.0, 18.0, l.back(if late { BAD } else { tone }), l.fore(if late { BAD } else { tone }))
+    let left: f32 = x + 62.0
+    let right: f32 = x + w - 14.0
+    let age: str = span(u.now - iso(if f.has("ticket.waiting_since") { f.o("ticket.waiting_since") } else { f.o("ticket.at") }), false)
+    let aw: f32 = u.width(age, 11.5, BOLD)
+    u.mid(age, right, y + 13.0 + 8.0 * k, 11.5, if late { BOLD } else { MED }, RIGHT, if late { l.on_bad } else { l.dim })
+    let _ = u.line(title_of(t), left, y + 12.0 + 8.0 * k, right - aw - 10.0 - left, 14.5, SEMI, l.ink)
+    let grab: bool = t.s("ownership") == "up_for_grabs" && d.can(P_MANAGE)
+    let bw: f32 = if grab { 62.0 * k } else { 0.0 }
+    let _ = u.line("#${t.n("number")} · ${t.s("contact_name")}", left, y + 15.0 + 25.0 * k, right - left - bw - 10.0, 11.5, REG, l.dim)
+    let _ = u.line(if late && !f.s("ticket.overdue.label").is_empty() { "${f.s("ticket.overdue.label")} · $why_" } else { why_ }, left, y + h - 10.0 - 8.0 * k, right - left - bw - 10.0, 12.0, MED, l.fore(if late { BAD } else { tone }))
+    if grab {
+        let c: u64 = key_s("fclaim", id)
+        let by: f32 = y + h - 42.0
+        if u.tap(c, right - bw - 6.0, by - 5.0, bw + 20.0, 46.0) && !d.sent("claim:$id") { u.change(id, "claim", "POST", "/claim", "", "Claimed #${t.n("number")}", "claimed") }
+        Canvas.rect(right - bw + 4.0, by, bw, 32.0, 16.0, mix(l.pick, l.main, u.glow(c) * 0.5))
+        if d.sent("claim:$id") { u.spin(right - bw / 2.0 + 4.0, by + 16.0, 6.0, 2.0, l.on_pick) } else { u.mid("Claim", right - bw / 2.0 + 4.0, by + 16.0, 12.5, BOLD, MID, l.on_pick) }
+    }
+}
+
+/// What an alert is about, in a line.
+pub fn alert_line(f: J) -> str {
+    let out: Vec<str> = []
+    for k in ["summary", "message", "error", "detail", "reason", "title"] { let s: view str = f.s("alert.data.$k"); if !s.is_empty() { out.push(plain_text(s)); break } }
+    if f.s("alert.kind") == "agent_cap_paused" { out.push(match f.o("alert.data.cause") { "daily_cap" => "Daily cap", "budget" => "Token budget", "pacing" => "Daily pacing", "key_pool" => "Key pool empty", _ => "Hourly cap" }) }
+    let names: [str; 9] = ["bot_name", "project_name", "mod_id", "version", "category", "count", "failures", "organization", "minecraft_name"]
+    let words: [str; 9] = ["Bot", "Project", "Mod", "Version", "Category", "Tickets", "Failures in a row", "Organization", "Player"]
+    if out.is_empty() { for i in 0..9u64 { let s: str = f.o("alert.data.${names[i]}"); if !s.is_empty() { out.push("${words[i]}: ${if names[i] == "category" { category_label(s) } else { s }}") } } }
+    let s: str = ""
+    for i in 0..out.len() { if i > 0 { s.push(" · ") }; s.push(out[i]) }
+    s
+}
+
+pub fn page_feed(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    u.banner_title("Feed")
+    if u.knob(key("fe.set"), I_SETTINGS_2, u.w - 36.0, u.top + 34.0, 20.0, 21.0, 0, u.look.ink) { u.go("notify", "") }
+    u.column()
+    u.y = u.from
+    let tab: str = u.pick("feed.tab", "all")
+    if u.chips("feed.tab", ["all", "late", "drafts", "alerts"], ["All", "Overdue", "From Frost", "Alerts"], tab) is .Some(x) { u.set("feed.tab", x) }
+    u.from = u.y + 8.0
+    u.begin(p.key)
+    u.offline(d)
+    if u.waits(d, "/feed", 45.0, 7, 78.0) {
+        let feed: view Vec<J> = d.doc("/feed").items()
+        u.need("/projects", 600.0)
+        let shown: Vec<u64> = []
+        for i in feed_order(d) {
+            let alert: bool = feed[i].s("kind") == "alert"
+            let frost_: bool = false
+            for r in feed[i].l("ticket.reasons") { if r.text == "draft_ready" || r.text == "link_approval" || r.text == "flagged" || r.text == "agent_paused" { frost_ = true } }
+            if match tab { "late" => feed[i].has("ticket.overdue"), "alerts" => alert, "drafts" => frost_, _ => true } { shown.push(i) }
+        }
+        let late: u64 = 0
+        for i in shown { if feed[i].has("ticket.overdue") { late += 1 } }
+        if late > 0 { u.title("Overdue"); for i in 0..late { u.feed_row(d, feed[shown[i]], i, late) } }
+        let rest: u64 = shown.len() - late
+        if rest > 0 { if late > 0 { u.title("The rest") }; for i in 0..rest { u.feed_row(d, feed[shown[late + i]], i, rest) } }
+        if shown.is_empty() { u.nothing(I_CIRCLE_CHECK, if tab == "all" { "Nothing needs a person" } else { "Nothing here" }, "Handoffs, escalations, flags and alerts show up here as they happen.", GOOD) }
+    }
+    u.end()
+}
+
+// ── everything else ─────────────────────────────────────────────────────────────────────────
+
+priv fn Ui.links(mut u: Ui, title: str, names: [str], words: [str], subs: [str], icons: [u32], tone: u8) needs { Canvas } {
+    if !title.is_empty() { u.title(title) }
+    for i in 0..names.len() { if u.row(key_s("more", names[i]), Row { title: words[i].clone(), sub: subs[i].clone(), icon: .Some(icons[i]), tone }, i, names.len()) { u.go(names[i], "") } }
+}
+
+pub fn page_more(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    let l: Look = u.look
+    u.banner_title("More")
+    u.begin(p.key)
+    u.need("/me/status", 120.0)
+    let s: view J = d.doc("/me/status")
+    let away: bool = iso(s.o("away_until")) > u.now
+    let (x, y, w) = (u.x, u.y, u.wide)
+    u.y += 84.0
+    if u.tap(key("mo.me"), x, y, w, 84.0) { u.go("status", "") }
+    Canvas.rect(x, y, w, 84.0, 24.0, l.pick)
+    let g: f32 = u.glow(key("mo.me"))
+    if g > 0.01 { Canvas.rect(x, y, w, 84.0, 24.0, faint(l.ink, 0.08 * g)) }
+    u.head(d, d.me.o("uuid"), d.name().to_owned(), x + 16.0, y + 18.0, 48.0)
+    let _ = u.line(d.name().to_owned(), x + 78.0, y + 32.0, w - 130.0, 17.0, BOLD, l.on_pick)
+    let _ = u.line(if away { "Away until ${by_then(iso(s.o("away_until")), u.now)}" } else { "Available · ${s.n("claims")} of ${s.n("max_claims")} claims" }, x + 78.0, y + 54.0, w - 130.0, 13.0, REG, faint(l.on_pick, 0.85))
+    Canvas.icon(I_CHEVRON_RIGHT, x + w - 38.0, y + 32.0, 20.0, l.on_pick)
+    u.gap(10.0)
+    u.links("", ["notify", "theme"], ["Notifications", "Theme"], ["What you're told about", "Colours, corners and text size"], [I_BELL, I_PALETTE], FROST)
+    if d.views() || d.can(P_ISSUES) || d.can(P_DEV) { u.links("Investigate", ["incidents", "crashes", "issues", "builds"], ["Incidents", "Crashes", "Issues", "Test builds"], ["Outages and known problems", "Grouped by what broke", "Filed on GitHub, drafts, and what waits for you", "Sent to players to try"], [I_TRIANGLE_ALERT, I_BUG, I_CIRCLE_DOT, I_PACKAGE], NOTE) }
+    if d.views() {
+        u.links("Frost", ["live", "reviews", "settings"], ["Live automation", "Quality review", "Support settings"], ["Tickets Frost is on right now", "Judge its replies", "Agent, limits, projects, knowledge and history"], [I_BOT, I_BADGE_CHECK, I_SETTINGS], INFO)
+        u.links("Answers and numbers", ["macros", "rules", "stats"], ["Macros", "Rules", "Statistics"], ["Prepared replies", "What happens to new tickets by itself", "Tickets, waits and what Frost costs"], [I_ZAP, I_LIST_CHECKS, I_CHART_COLUMN], GOOD)
+    }
+    u.title("Account")
+    if u.row(key("mo.clients"), Row { title: "Connected clients", sub: "Other apps that act as you", icon: .Some(I_LINK) }, 0, 2) { u.go("clients", "") }
+    if u.row(key("mo.out"), Row { title: "Sign out", icon: .Some(I_LOG_OUT), tone: BAD, arrow: false }, 1, 2) { u.sheet("sign out", "") }
+    u.gap(14.0)
+    u.para("Polyfrost Support, written in Blood", 12.0, REG, MID, l.dim)
+    u.end()
+}
+
+pub fn sheet_sign_out(mut u: Ui) needs { Canvas } {
+    u.sheet_title("Sign out?", "Unsent text in your tickets is removed from this phone.")
+    if u.finish("Sign out", DANGER, true, false) { u.acts.push(.Shut); u.acts.push(.SignOut) }
+}

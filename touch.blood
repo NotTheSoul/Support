@@ -1,0 +1,403 @@
+/// Fingers, scrolling and motion. Everything drawn that can be touched leaves a `Spot`; a finger is
+/// matched against the spots of the frame that was on the screen when it came down.
+namespace support
+
+/// Kinds of spots: something to tap, and what scrolls up and down, sideways, or drags a sheet.
+pub const TAP: u8 = 0
+pub const TAP_HOLD: u8 = 1
+pub const ROLL: u8 = 2
+pub const SIDE: u8 = 3
+pub const SHEET: u8 = 4
+pub const ZOOM: u8 = 5
+
+@derive(Copy) pub struct Spot { id: u64, kind: u8, x: f32, y: f32, w: f32, h: f32 }
+@derive(Copy) pub struct Cut { x: f32, y: f32, w: f32, h: f32 }
+@derive(Copy) pub struct Mark { t: f64, x: f32, y: f32 }
+
+/// Something that scrolls: how far it is, how fast it goes, and how far it can.
+@derive(Copy) pub struct Roll {
+    id: u64
+    pos: f32
+    vel: f32
+    max: f32
+    /// How tall it is on the screen, and how tall its content was the last time.
+    view: f32
+    total: f32
+    /// How far it's dragged past its start (above 0) or its end (below 0).
+    pull: f32
+    /// Where it glides to by itself, or -1.
+    aim: f32
+    /// Stays at its end while more comes in, as a conversation does.
+    stick: bool
+    kind: u8
+    seen: u64
+}
+
+@derive(Copy) pub struct Ease { id: u64, v: f32, seen: u64 }
+
+pub struct Finger {
+    down: bool
+    x: f32
+    y: f32
+    sx: f32
+    sy: f32
+    t: f64
+    moved: bool
+    /// What is being scrolled, and whether sideways.
+    drag: u64
+    side: bool
+    marks: Vec<Mark>
+    /// What the finger came down on, tapped, or held for long. Good for one frame.
+    hot: u64
+    hot_kind: u8
+    fire: u64
+    held: u64
+    /// Where it fired, to place things by.
+    at_x: f32
+    at_y: f32
+    /// How lit up the pressed thing is, and the one pressed before it.
+    glow: f32
+    was: u64
+    fade: f32
+    // Two fingers on a picture: how far apart they were, and the picture's size and place.
+    two: bool
+    bx: f32
+    by: f32
+    apart: f32
+    zoom: f32
+    zx: f32
+    zy: f32
+    pan: bool
+}
+
+pub fn Finger.new() -> Finger {
+    Finger { down: false, x: 0.0, y: 0.0, sx: 0.0, sy: 0.0, t: 0.0, moved: false, drag: 0, side: false, marks: [], hot: 0, hot_kind: 0, fire: 0, held: 0, at_x: 0.0, at_y: 0.0,
+        glow: 0.0, was: 0, fade: 0.0, two: false, bx: 0.0, by: 0.0, apart: 0.0, zoom: 1.0, zx: 0.0, zy: 0.0, pan: false }
+}
+
+pub const SLOP: f32 = 9.0
+pub const HOLD: f64 = 0.42
+
+/// A number for a name, to tell widgets apart by.
+@overflow(wrap) pub fn key(s: str) -> u64 {
+    let h: u64 = 0xcbf2_9ce4_8422_2325
+    for i in 0..s.len() { h = (h ^ s.byte(i).to_u64()) * 0x0000_0100_0000_01b3 }
+    h | 1
+}
+@overflow(wrap) pub fn key_n(s: str, n: u64) -> u64 { ((key(s) ^ n) * 0x0000_0100_0000_01b3 ^ (n << 32)) | 1 }
+@overflow(wrap) pub fn key_s(s: str, t: str) -> u64 { ((key(s) * 31) ^ key(t)) | 1 }
+
+pub fn Ui.spot(mut u: Ui, id: u64, kind: u8, x: f32, y: f32, w: f32, h: f32) {
+    if !u.live { return }
+    let c: Cut = u.cut
+    let x0: f32 = std.num.max(x, c.x)
+    let y0: f32 = std.num.max(y, c.y)
+    let x1: f32 = std.num.min(x + w, c.x + c.w)
+    let y1: f32 = std.num.min(y + h, c.y + c.h)
+    if x1 <= x0 || y1 <= y0 { return }
+    u.spots.push(Spot { id, kind, x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
+}
+
+/// Whether this was tapped since the last frame.
+pub fn Ui.tap(mut u: Ui, id: u64, x: f32, y: f32, w: f32, h: f32) -> bool {
+    u.spot(id, TAP, x, y, w, h)
+    if u.f.fire == id { u.f.fire = 0; return true }
+    false
+}
+/// 1 when it was tapped, 2 when it was held.
+pub fn Ui.tap_hold(mut u: Ui, id: u64, x: f32, y: f32, w: f32, h: f32) -> u8 {
+    u.spot(id, TAP_HOLD, x, y, w, h)
+    if u.f.fire == id { u.f.fire = 0; return 1 }
+    if u.f.held == id { u.f.held = 0; return 2 }
+    0
+}
+/// How lit up a pressed thing is, 0 to 1.
+pub fn Ui.glow(u: Ui, id: u64) -> f32 { if u.f.hot == id { u.f.glow } else if u.f.was == id { u.f.fade } else { 0.0 } }
+
+/// Follows `target` smoothly. Starts there the first time.
+pub fn Ui.ease(mut u: Ui, id: u64, target: f32, rate: f32) -> f32 {
+    for i in 0..u.eases.len() {
+        if u.eases[i].id == id {
+            let v: f32 = u.eases[i].v
+            if u.eases[i].seen != u.frame {
+                v += (target - v) * (1.0 - std.f32.exp(-rate * u.dt))
+                if std.f32.abs(target - v) < 0.004 { v = target } else { u.moving = true }
+                u.eases[i].v = v
+                u.eases[i].seen = u.frame
+            }
+            return v
+        }
+    }
+    u.eases.push(Ease { id, v: target, seen: u.frame })
+    target
+}
+
+// ── the finger ──────────────────────────────────────────────────────────────────────────────
+
+pub fn Ui.touch(mut u: Ui, kind: u32, x: f32, y: f32, t: f64) {
+    match kind {
+        0 => u.finger_down(x, y, t),
+        1 => u.finger_move(x, y, t),
+        2 => u.finger_up(x, y, t),
+        3 => { u.f.down = false; u.f.was = u.f.hot; u.f.fade = u.f.glow; u.f.hot = 0; u.f.drag = 0; u.f.two = false; u.f.pan = false },
+        4 => {
+            u.f.two = true
+            u.f.bx = x; u.f.by = y
+            u.f.apart = apart(u.f.x - x, u.f.y - y)
+            u.f.hot = 0
+            u.f.moved = true
+        },
+        5 => { u.f.bx = x; u.f.by = y; u.pinch() },
+        _ => { u.f.two = false; u.f.sx = u.f.x; u.f.sy = u.f.y },
+    }
+}
+
+priv fn apart(x: f32, y: f32) -> f32 { std.num.max(1.0, std.f32.sqrt(x * x + y * y)) }
+
+priv fn Ui.pinch(mut u: Ui) {
+    let d: f32 = apart(u.f.x - u.f.bx, u.f.y - u.f.by)
+    let before: f32 = u.f.zoom
+    u.f.zoom = std.num.clamp(before * d / u.f.apart, 1.0, 8.0)
+    u.f.apart = d
+    // What is between the fingers stays there.
+    let mx: f32 = (u.f.x + u.f.bx) / 2.0 - u.w / 2.0
+    let my: f32 = (u.f.y + u.f.by) / 2.0 - u.h / 2.0
+    let k: f32 = u.f.zoom / before
+    u.f.zx = mx - (mx - u.f.zx) * k
+    u.f.zy = my - (my - u.f.zy) * k
+}
+
+priv fn inside(s: Spot, x: f32, y: f32) -> bool { x >= s.x && y >= s.y && x < s.x + s.w && y < s.y + s.h }
+
+priv fn Ui.finger_down(mut u: Ui, x: f32, y: f32, t: f64) {
+    u.f.down = true
+    u.f.x = x; u.f.y = y; u.f.sx = x; u.f.sy = y; u.f.t = t
+    u.f.moved = false
+    u.f.drag = 0
+    u.f.hot = 0
+    u.f.pan = false
+    u.f.marks.clear()
+    u.f.marks.push(Mark { t, x, y })
+    // The last one drawn is on top.
+    let i: u64 = u.spots.len()
+    while i > 0 {
+        i -= 1
+        let s: Spot = u.spots[i]
+        if !inside(s, x, y) { continue }
+        if s.kind <= TAP_HOLD { if u.f.hot == 0 { u.f.hot = s.id; u.f.hot_kind = s.kind; u.f.glow = 0.0 } }
+        else {
+            // A finger on something that's still gliding stops it, and doesn't press what's under it.
+            for r in 0..u.rolls.len() { if u.rolls[r].id == s.id && std.f32.abs(u.rolls[r].vel) > 30.0 { u.rolls[r].vel = 0.0; u.f.hot = 0; u.f.moved = true } }
+            break
+        }
+    }
+    if u.f.hot != 0 && u.f.hot == u.f.was { u.f.was = 0 }
+}
+
+priv fn Ui.finger_move(mut u: Ui, x: f32, y: f32, t: f64) {
+    if !u.f.down { return }
+    let dx: f32 = x - u.f.x
+    let dy: f32 = y - u.f.y
+    u.f.x = x
+    u.f.y = y
+    if u.f.two { u.pinch(); return }
+    if u.f.pan { u.f.zx += dx; u.f.zy += dy; return }
+    u.f.marks.push(Mark { t, x, y })
+    if u.f.marks.len() > 24 { u.f.marks = u.f.marks.slice(12, u.f.marks.len()) }
+    if u.f.drag == 0 && (!u.f.moved || u.f.hot == 0) {
+        let far_x: f32 = std.f32.abs(x - u.f.sx)
+        let far_y: f32 = std.f32.abs(y - u.f.sy)
+        if far_x < SLOP && far_y < SLOP { return }
+        let side: bool = far_x > far_y
+        u.f.moved = true
+        u.f.was = u.f.hot
+        u.f.fade = u.f.glow
+        u.f.hot = 0
+        let i: u64 = u.spots.len()
+        while i > 0 {
+            i -= 1
+            let s: Spot = u.spots[i]
+            if !inside(s, u.f.sx, u.f.sy) { continue }
+            if s.kind == ZOOM { u.f.pan = true; break }
+            if side && s.kind == SIDE || !side && (s.kind == ROLL || s.kind == SHEET) { u.f.drag = s.id; u.f.side = side; break }
+        }
+        return
+    }
+    if u.f.drag == 0 { return }
+    for i in 0..u.rolls.len() {
+        if u.rolls[i].id != u.f.drag { continue }
+        let r: Roll = u.rolls[i]
+        let d: f32 = if u.f.side { dx } else { dy }
+        r.aim = -1.0
+        r.vel = 0.0
+        let sheet: bool = r.kind == SHEET
+        // Past an end it follows more and more slowly; a sheet just follows.
+        if r.pull > 0.0 && d < 0.0 || r.pull < 0.0 && d > 0.0 {
+            let was: f32 = r.pull
+            r.pull += d * (if sheet { 1.0 } else { 0.5 })
+            if was > 0.0 && r.pull < 0.0 || was < 0.0 && r.pull > 0.0 { r.pull = 0.0 }
+        } else {
+            let to: f32 = r.pos - d
+            r.pos = std.num.clamp(to, 0.0, r.max)
+            let over: f32 = r.pos - to
+            if over != 0.0 && !u.f.side { r.pull += if sheet && over > 0.0 { over } else { over * 0.5 / (1.0 + std.f32.abs(r.pull) / 90.0) } }
+        }
+        u.rolls[i] = r
+    }
+}
+
+priv fn Ui.finger_up(mut u: Ui, x: f32, y: f32, t: f64) {
+    if !u.f.down { return }
+    u.f.down = false
+    u.f.two = false
+    u.f.pan = false
+    u.f.at_x = x
+    u.f.at_y = y
+    if u.f.hot != 0 && !u.f.moved {
+        u.f.fire = u.f.hot
+        u.f.was = u.f.hot
+        u.f.fade = std.num.max(u.f.glow, 0.7)
+        u.f.hot = 0
+        u.buzz = 1
+        return
+    }
+    u.f.hot = 0
+    if u.f.drag == 0 { return }
+    // The speed over the last moments.
+    let v: f32 = 0.0
+    for m in u.f.marks {
+        let gone: f64 = t - m.t
+        if gone > 0.012 && gone < 0.11 { v = ((if u.f.side { x - m.x } else { y - m.y }).to_f64() / gone).to_f32(); break }
+    }
+    for i in 0..u.rolls.len() {
+        if u.rolls[i].id != u.f.drag { continue }
+        let r: Roll = u.rolls[i]
+        if r.pull > 0.0 && r.kind == SHEET { if r.pull > 110.0 || v > 700.0 { u.shut_due = r.id } }
+        else if r.pull > 58.0 && r.kind == ROLL { u.pulled = r.id; u.buzz = 1 }
+        if r.pull == 0.0 { r.vel = std.num.clamp(-v, -9000.0, 9000.0) }
+        u.rolls[i] = r
+    }
+    u.f.drag = 0
+}
+
+/// Moves everything that moves by itself. Once per frame, before drawing.
+pub fn Ui.step(mut u: Ui) {
+    if u.f.hot != 0 {
+        let to: f32 = if u.f.drag == 0 { 1.0 } else { 0.0 }
+        u.f.glow += (to - u.f.glow) * (1.0 - std.f32.exp(-26.0 * u.dt))
+        if u.f.glow < 0.98 { u.moving = true }
+        if u.f.down && !u.f.moved && u.f.hot_kind == TAP_HOLD && u.t - u.f.t > HOLD {
+            u.f.held = u.f.hot
+            u.f.was = u.f.hot
+            u.f.fade = u.f.glow
+            u.f.hot = 0
+            u.f.moved = true
+            u.buzz = 2
+        }
+    }
+    if u.f.was != 0 {
+        u.f.fade *= std.f32.exp(-9.0 * u.dt)
+        if u.f.fade < 0.02 { u.f.was = 0 } else { u.moving = true }
+    }
+    for i in 0..u.rolls.len() {
+        let r: Roll = u.rolls[i]
+        let held: bool = u.f.drag == r.id
+        if !held {
+            if r.pull != 0.0 {
+                r.pull *= std.f32.exp(-14.0 * u.dt)
+                if std.f32.abs(r.pull) < 0.4 { r.pull = 0.0 } else { u.moving = true }
+            }
+            if r.aim >= 0.0 {
+                let to: f32 = std.num.clamp(r.aim, 0.0, r.max)
+                r.pos += (to - r.pos) * (1.0 - std.f32.exp(-13.0 * u.dt))
+                if std.f32.abs(to - r.pos) < 0.5 { r.pos = to; r.aim = -1.0 } else { u.moving = true }
+            } else if r.vel != 0.0 {
+                r.pos += r.vel * u.dt
+                r.vel *= std.f32.exp(-2.1 * u.dt)
+                if r.pos <= 0.0 || r.pos >= r.max { r.pos = std.num.clamp(r.pos, 0.0, r.max); r.vel = 0.0 }
+                if std.f32.abs(r.vel) < 12.0 { r.vel = 0.0 } else { u.moving = true }
+            }
+        }
+        u.rolls[i] = r
+    }
+}
+
+/// Lets go of what hasn't been drawn for a while. A page keeps its place for as long as it's open.
+pub fn Ui.sweep(mut u: Ui) {
+    if u.frame % 240 != 0 { return }
+    let e: Vec<Ease> = []
+    for x in u.eases { if u.frame - x.seen < 240 { e.push(x) } }
+    u.eases = move e
+    if u.rolls.len() > 60 {
+        let r: Vec<Roll> = []
+        for x in u.rolls { if u.frame - x.seen < 5000 { r.push(x) } }
+        u.rolls = move r
+    }
+}
+
+// ── what scrolls ────────────────────────────────────────────────────────────────────────────
+
+/// Aiming here is aiming at the end, wherever that is by then.
+pub const END: f32 = 1000000000.0
+
+pub fn Ui.roll_of(mut u: Ui, id: u64) -> u64 {
+    for i in 0..u.rolls.len() { if u.rolls[i].id == id { return i } }
+    u.rolls.push(Roll { id, pos: 0.0, vel: 0.0, max: 0.0, view: 0.0, total: 0.0, pull: 0.0, aim: -1.0, stick: false, kind: ROLL, seen: u.frame })
+    u.rolls.len() - 1
+}
+
+/// Starts something that scrolls in a box and says where its content starts.
+pub fn Ui.roll(mut u: Ui, id: u64, kind: u8, x: f32, y: f32, w: f32, h: f32) -> f32 needs { Canvas } {
+    let i: u64 = u.roll_of(id)
+    let r: Roll = u.rolls[i]
+    r.kind = kind
+    r.seen = u.frame
+    let end: bool = r.stick && r.aim < 0.0 && r.max - r.pos < 2.0
+    let shrunk: f32 = r.view - h
+    let first: bool = r.view == 0.0
+    r.view = if kind == SIDE { w } else { h }
+    r.max = std.num.max(0.0, r.total - r.view)
+    // When the keyboard comes up, what was at the bottom stays there.
+    if r.stick && !first && shrunk != 0.0 && kind == ROLL { r.pos += shrunk }
+    if end || r.stick && first { r.pos = r.max }
+    r.pos = std.num.clamp(r.pos, 0.0, r.max)
+    u.rolls[i] = r
+    u.spot(id, kind, x, y, w, h)
+    u.push_cut(x, y, w, h)
+    if kind == SIDE { x - r.pos } else { y - r.pos + (if kind == SHEET { 0.0 } else { r.pull }) }
+}
+
+/// Ends it. `total` is how much there was to show.
+pub fn Ui.unroll(mut u: Ui, id: u64, total: f32) needs { Canvas } {
+    u.pop_cut()
+    let i: u64 = u.roll_of(id)
+    let r: Roll = u.rolls[i]
+    let was: f32 = r.max
+    let new: bool = r.total == 0.0
+    // Still on its way to the end counts as being there, so nothing that comes in meanwhile is missed.
+    let end: bool = r.stick && (r.max - r.pos < 2.0 || r.aim >= END)
+    r.total = total
+    r.max = std.num.max(0.0, total - r.view)
+    if end && r.max != was {
+        // New messages glide in; the first look at a conversation starts at its end.
+        if new { r.pos = r.max } else if u.f.drag != id { r.aim = END }
+        u.moving = true
+    } else if r.pos > r.max { r.pos = r.max; u.moving = true }
+    u.rolls[i] = r
+}
+
+pub fn Ui.push_cut(mut u: Ui, x: f32, y: f32, w: f32, h: f32) needs { Canvas } {
+    let c: Cut = u.cut
+    u.cuts.push(c)
+    let x0: f32 = std.num.max(x, c.x)
+    let y0: f32 = std.num.max(y, c.y)
+    u.cut = Cut { x: x0, y: y0, w: std.num.max(0.0, std.num.min(x + w, c.x + c.w) - x0), h: std.num.max(0.0, std.num.min(y + h, c.y + c.h) - y0) }
+    Canvas.clip(x, y, w, h)
+}
+pub fn Ui.pop_cut(mut u: Ui) needs { Canvas } {
+    Canvas.unclip()
+    let n: u64 = u.cuts.len()
+    if n > 0 { u.cut = u.cuts[n - 1]; u.cuts.truncate(n - 1) }
+}
+/// Whether any of this height would be seen.
+pub fn Ui.sees(u: Ui, y: f32, h: f32) -> bool { y + h > u.cut.y && y < u.cut.y + u.cut.h }

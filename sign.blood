@@ -1,0 +1,203 @@
+/// Signing in: a code that is entered at Microsoft, in this phone's browser or on another
+/// device, then Xbox Live, then the dashboard's own session. None of the tokens on the way are kept or logged.
+namespace support
+
+pub const CLIENT: str = "9419b7ee-1448-4d1b-b52a-550d8f36ab56"
+pub const ORIGIN: str = "https://plus-admin.polyfrost.org"
+const MS: str = "https://login.microsoftonline.com/consumers/oauth2/v2.0"
+
+pub struct Sign {
+    /// 0 nothing, 1 getting ready, 3 waiting for Microsoft, 4 finishing.
+    step: u8
+    /// Goes up with every try, so that answers to an old one are ignored.
+    turn: u64
+    /// Whether the code is for this phone's browser, which then opens by itself.
+    here: bool
+    device: str
+    code: str
+    link: str
+    every: f64
+    poll_at: f64
+    until: f64
+}
+pub fn Sign.new() -> Sign { Sign { step: 0, turn: 0, here: false, device: "", code: "", link: "", every: 5.0, poll_at: 0.0, until: 0.0 } }
+
+/// The mock server stands in for everyone, so the whole way can be tried without an account.
+priv fn App.at(a: App, url: str) -> str { if a.server.starts_with("http://") { "${a.server}/other/${url[8..]}" } else { url.clone() } }
+
+/// `here`: with this phone's browser. Android may freeze the app while the browser is in front, so
+/// nothing waits for the browser: the app asks Microsoft once it's in front again.
+pub fn App.sign_in(mut a: App, here: bool) {
+    a.sign = Sign { step: 1, turn: a.sign.turn + 1, here, device: "", code: "", link: "", every: 5.0, poll_at: 0.0, until: a.ui.t + 300.0 }
+    a.why = ""
+    a.dirty = true
+    a.form("device", "$MS/devicecode", ["client_id", CLIENT, "scope", "XboxLive.signin"])
+}
+
+pub fn App.stop_signing(mut a: App, reason: str) {
+    a.sign.step = 0
+    a.sign.turn += 1
+    a.sign.poll_at = 0.0
+    a.sign.until = 0.0
+    a.why = reason.clone()
+    a.dirty = true
+}
+
+/// Asks whether the code was entered yet.
+pub fn App.sign_poll(mut a: App) {
+    a.sign.poll_at = 0.0
+    if a.sign.step != 3 { return }
+    let d: str = a.sign.device.clone()
+    a.form("poll", "$MS/token", ["client_id", CLIENT, "grant_type", "urn:ietf:params:oauth:grant-type:device_code", "device_code", d])
+}
+
+priv fn App.form(mut a: App, step: str, url: str, pairs: [str]) {
+    let q: str = query(pairs)
+    let to: str = a.at(url)
+    let _ = a.http(Q_SIGN, "POST", to, q[1..].clone(), ["Accept", "application/json", "Content-Type", "application/x-www-form-urlencoded"], 0, step, no_ask())
+}
+priv fn App.xbox(mut a: App, step: str, url: str, body: str) {
+    let to: str = a.at(url)
+    let _ = a.http(Q_SIGN, "POST", to, body, ["Accept", "application/json", "Content-Type", "application/json"], 0, step, no_ask())
+}
+
+/// One step's answer, and the next step.
+pub fn App.signed(mut a: App, step: str, status: i64, cookie: str, _bad: str, body: str) {
+    let v: J = parsed(body)
+    let ok: bool = status >= 200 && status < 300
+    if status == 0 && step != "poll" { a.stop_signing("No connection. Check your internet and try again."); return }
+    match step {
+        "device" => {
+            if !ok || v.s("device_code").is_empty() || v.s("user_code").is_empty() { a.stop_signing(said(v, "Microsoft can't give out codes right now.")); return }
+            a.sign.device = v.s("device_code").to_owned()
+            a.sign.code = v.s("user_code").to_owned()
+            a.sign.link = if v.s("verification_uri").starts_with("https://") || a.server.starts_with("http://") { v.s("verification_uri").to_owned() } else { "https://microsoft.com/devicelogin" }
+            a.sign.every = std.num.max(3.0, v.f("interval"))
+            a.sign.until = a.ui.t + (if v.f("expires_in") > 0.0 { v.f("expires_in") } else { 900.0 })
+            a.sign.poll_at = a.ui.t + a.sign.every
+            a.sign.step = 3
+            // Microsoft refuses this client's codes when the link brings them (`?otc=`), so it's pasted.
+            if a.sign.here { a.out.push(.Copy(a.sign.code.clone())); a.out.push(.Open(a.sign.link.clone())) }
+        },
+        "poll" => {
+            let t: str = v.s("access_token").to_owned()
+            if ok && !t.is_empty() {
+                a.sign.step = 4
+                a.xbox("xbl", "https://user.auth.xboxlive.com/user/authenticate",
+                    "{\"Properties\":{\"AuthMethod\":\"RPS\",\"SiteName\":\"user.auth.xboxlive.com\",\"RpsTicket\":${quote("d=$t")}},\"RelyingParty\":\"http://auth.xboxlive.com\",\"TokenType\":\"JWT\"}")
+                return
+            }
+            let e: str = v.s("error").to_owned()
+            if status == 0 || status >= 500 || e == "authorization_pending" || e == "slow_down" {
+                if e == "slow_down" { a.sign.every = std.num.min(20.0, a.sign.every + 5.0) }
+                a.sign.poll_at = a.ui.t + (if status == 0 { 2.0 } else { a.sign.every })
+                return
+            }
+            a.stop_signing(if e == "authorization_declined" { "Microsoft sign-in was declined." } else if e == "expired_token" { "That code expired. Ask for a new one." } else { said(v, "Microsoft sign-in failed.") })
+        },
+        "xbl" => {
+            if !ok || v.s("Token").is_empty() { a.stop_signing(xbox_trouble(v)); return }
+            a.xbox("xsts", "https://xsts.auth.xboxlive.com/xsts/authorize",
+                "{\"Properties\":{\"SandboxId\":\"RETAIL\",\"UserTokens\":[${quote(v.s("Token").to_owned())}]},\"RelyingParty\":\"rp://api.minecraftservices.com/\",\"TokenType\":\"JWT\"}")
+        },
+        "xsts" => {
+            let hash: str = ""
+            for x in v.l("DisplayClaims.xui") { if hash.is_empty() { hash = x.s("uhs").to_owned() } }
+            if !ok || v.s("Token").is_empty() || hash.is_empty() { a.stop_signing(xbox_trouble(v)); return }
+            let url: str = "${a.server}/v1/dashboard/login"
+            let b: str = "{\"user_hash\":${quote(hash)},\"xsts_token\":${quote(v.s("Token").to_owned())}}"
+            let _ = a.http(Q_SIGN, "POST", url, b, ["Accept", "application/json", "Content-Type", "application/json", "Origin", ORIGIN], 0, "login", no_ask())
+        },
+        "login" => {
+            let from: str = "__Host-plus_session="
+            if !ok || !cookie.starts_with(from) {
+                let s: str = if !v.s("message").is_empty() { v.s("message").to_owned() } else { v.s("error").to_owned() }
+                a.stop_signing(if ok { "The server signed you in but sent no session." } else if !s.is_empty() { s } else if status == 401 { "Minecraft rejected that account." }
+                    else if status == 403 { "This account can't sign in to Polyfrost Support." } else if status == 429 { "Too many tries. Wait a minute." } else { "Sign-in failed ($status)." })
+                return
+            }
+            let parts: Vec<str> = cookie.split(";")
+            a.token = parts[0][from.len()..].trim()
+            let age: f64 = 43200.0
+            for p in parts { let q: str = p.trim(); if q.len() > 8 && ascii_same(q[0..8], "max-age=") { age = std.num.max(60.0, number(q[8..])) } }
+            a.ends = a.ui.now + age
+            let o: J = json_obj()
+            o.set("token", json_say(a.token))
+            o.set("until", json_num(a.ends.to_i64()))
+            o.set("server", json_say(a.server))
+            a.out.push(.Lock { key: "session", value: o.write() })
+            a.sign.step = 0
+            a.sign.until = 0.0
+            a.sign.turn += 1
+            a.state = CHECK
+            a.why = ""
+            a.d.docs.clear()
+            a.enter()
+        },
+        _ => {},
+    }
+}
+
+priv fn said(v: J, other: str) -> str { let s: str = v.s("error_description").to_owned(); if s.is_empty() { other.clone() } else { let l: Vec<str> = s.lines(); l[0].clone() } }
+
+priv fn xbox_trouble(v: J) -> str {
+    match v.s("XErr").to_owned() {
+        "2148916227" => "That Xbox account is banned.",
+        "2148916233" => "That Microsoft account has no Xbox profile. Sign in at minecraft.net once to create one.",
+        "2148916235" => "Xbox Live is not available in your country.",
+        "2148916236" | "2148916237" => "That account needs adult verification on the Xbox site.",
+        "2148916238" => "That is a child account; an adult has to add it to a Microsoft family.",
+        _ => "Xbox Live refused that account.",
+    }
+}
+
+/// What there is to see without a session.
+pub fn page_gate(mut u: Ui, d: Data, s: Sign, state: u8, why: str, server: str) needs { Canvas } {
+    let l: Look = u.look
+    let w: f32 = std.num.min(u.w - 64.0, 380.0)
+    u.x = (u.w - w) / 2.0
+    u.wide = w
+    u.from = u.top
+    u.till = u.h - u.bottom
+    let cx: f32 = u.w / 2.0
+    let spin: bool = state == CHECK || s.step == 1 || s.step == 4
+    u.y = u.h * (if s.step == 3 { 0.13 } else { 0.24 })
+    u.cookie(cx, u.y + 46.0, 46.0, 11.0, if spin { (u.t * 0.5 - std.f64.floor(u.t * 0.5 / 6.2831853) * 6.2831853).to_f32() } else { 0.0 }, l.pick)
+    if spin { u.moving = true }
+    Canvas.icon(if state == SHUT { I_LOCK } else if s.step == 3 { I_KEY_ROUND } else if spin { I_SHIELD_CHECK } else { I_SNOWFLAKE }, cx - 20.0, u.y + 26.0, 40.0, l.on_pick)
+    u.y += 118.0
+    let (title, sub) = if state == SHUT { ("No support access", "${d.name()} is signed in, but has no permission for Polyfrost Support.") }
+        else if state == CHECK { ("Checking access", if why.is_empty() { "Asking the server who you are." } else { why.clone() }) }
+        else if s.step == 1 { ("Getting ready", "Asking Microsoft.") }
+        else if s.step == 3 && s.here { ("Continue in the browser", "The code is copied. Paste it at Microsoft, sign in with the account of your Minecraft profile, then come back here.") }
+        else if s.step == 3 { ("Enter this code at Microsoft", "Open microsoft.com/link on any device and use the Microsoft account of your Minecraft profile.") }
+        else if s.step == 4 { ("Signing in", "Checking your Minecraft profile.") }
+        else { ("Polyfrost Support", if why.is_empty() { "Sign in with the Microsoft account of your Minecraft profile." } else { why.clone() }) }
+    u.para(title, 24.0, BOLD, MID, l.ink)
+    u.y += 8.0
+    u.para(sub, 14.5, REG, MID, if state == OUT && s.step == 0 && !why.is_empty() { l.on_note } else { l.dim })
+    u.y += 26.0
+    if s.step == 3 {
+        Canvas.rect(u.x, u.y, w, 128.0, 24.0, l.card)
+        u.mid(s.code, cx, u.y + 38.0, 30.0, MONO_B, MID, l.ink)
+        if u.button(key("copy code"), "Copy code", .Some(I_COPY), u.x + 14.0, u.y + 70.0, w - 28.0, 44.0, TONAL, false) { u.acts.push(.Copy(s.code.clone())) }
+        u.y += 138.0
+        if u.button(key("open ms"), "Open Microsoft", .Some(I_EXTERNAL_LINK), u.x, u.y, w, 50.0, FILLED, false) { u.acts.push(.Copy(s.code.clone())); u.acts.push(.Open(s.link.clone())) }
+        u.y += 66.0
+        u.spin(cx - 62.0, u.y + 8.0, 6.0, 2.0, l.dim)
+        u.mid("Waiting for you", cx - 48.0, u.y + 8.0, 13.0, REG, LEFT, l.dim)
+        u.y += 34.0
+    }
+    if state == SHUT || state == CHECK {
+        if u.button(key("out"), if state == SHUT { "Sign out" } else { "Cancel" }, .None, u.x, u.y, w, 50.0, GREY, false) { u.acts.push(.SignOut) }
+        return
+    }
+    if s.step != 0 {
+        if u.button(key("stop"), "Cancel", .None, u.x, u.y, w, 50.0, GREY, false) { u.acts.push(.Stop) }
+        return
+    }
+    if u.button(key("in"), "Sign in with Microsoft", .Some(I_LOG_IN), u.x, u.y, w, 52.0, FILLED, false) { u.acts.push(.SignIn(true)) }
+    u.y += 62.0
+    if u.button(key("code"), "Sign in on another device", .Some(I_KEY_ROUND), u.x, u.y, w, 52.0, GREY, false) { u.acts.push(.SignIn(false)) }
+    if server != "https://plus.polyfrost.org" { u.mid(server, cx, u.till - 24.0, 12.0, MONO_, MID, l.dim) }
+}

@@ -1,0 +1,879 @@
+/// The app itself, without a phone in sight: what happened goes in, what to do comes out in `out`,
+/// and `draw` draws it. So the tests can run it on a desktop.
+namespace support
+
+pub struct Page { name: str, id: str, key: u64, since: f64, back: bool }
+pub struct Layer { name: str, id: str, key: u64, k: f32, leaving: bool }
+
+/// Not an address of the backend: the newest pictures on this phone.
+pub const PHONE_PICTURES: str = "/phone/pictures"
+
+pub const OUT: u8 = 0
+/// Signed in once, and finding out whether that still holds.
+pub const CHECK: u8 = 1
+pub const IN: u8 = 2
+pub const SHUT: u8 = 3
+
+pub const Q_DOC: u8 = 0
+pub const Q_ASK: u8 = 1
+pub const Q_SIGN: u8 = 2
+pub const Q_SEND: u8 = 3
+pub const Q_BYE: u8 = 4
+pub const Q_PIC: u8 = 5
+
+/// A request on its way.
+struct Req { id: u64, kind: u8, path: str, at: f64, turn: u64, ask: Ask }
+
+pub struct App {
+    out: Vec<Out>
+    dirty: bool
+    wake_at: f64
+    ui: Ui
+    d: Data
+    server: str
+    /// Which of `OUT`, `CHECK`, `IN` and `SHUT`, and what to say about it.
+    state: u8
+    why: str
+    token: str
+    /// When the session ends, on the wall clock.
+    ends: f64
+    sign: Sign
+    reqs: Vec<Req>
+    ids: u64
+    front: bool
+    fronted: f64
+    pages: Vec<Page>
+    tab: str
+    sheets: Vec<Layer>
+    settings: J
+    // What the phone last heard about the text box.
+    seated: EditBox
+    editing: str
+    seq: u64
+    say: str
+    say_bad: bool
+    say_at: f64
+    // The live connection.
+    stream: u64
+    stream_on: bool
+    buffer: str
+    wait: f64
+    opened: bool
+    /// What live updates touched, loaded again a moment later in one go.
+    spoiled: Vec<str>
+    spoil_at: f64
+    drafts_at: f64
+    files: Map<u64, str>
+    /// When the last frame was drawn, when the ages on the screen were, and when it was pulled to load again.
+    drawn: f64
+    minute: f64
+    refreshing: f64
+}
+
+pub fn App.new(wall: f64, mono: f64) -> App {
+    let u: Ui = Ui.new()
+    u.t = mono
+    u.now = wall
+    App {
+        out: [], dirty: true, wake_at: 0.0, ui: move u, d: Data.new(), server: "https://plus.polyfrost.org", state: OUT, why: "", token: "", ends: 0.0, sign: Sign.new(), reqs: [], ids: 0,
+        front: true, fronted: mono, pages: [], tab: "home", sheets: [], settings: json_nil(), seated: seat_none(), editing: "", seq: 0, say: "", say_bad: false, say_at: 0.0,
+        stream: 0, stream_on: false, buffer: "", wait: 2.0, opened: false, spoiled: [], spoil_at: 0.0, drafts_at: 0.0, files: Map.new<u64, str>(), drawn: mono, minute: mono, refreshing: 0.0,
+    }
+}
+
+pub fn App.open(mut a: App, server: str, settings: str, session: str, drafts: str) {
+    if !server.is_empty() { a.server = if server.ends_with("/") { server[0..server.len() - 1].clone() } else { server.clone() } }
+    a.settings = parsed(settings)
+    if a.settings.at("theme") is .Some(t) { a.ui.theme = t.to_owned() }
+    let tab: str = a.settings.s("tab").to_owned()
+    if tab == "tickets" || tab == "feed" { a.tab = move tab }
+    if !a.settings.s("queue").is_empty() { a.ui.set("queue", a.settings.s("queue").to_owned()) }
+    let d: J = parsed(drafts)
+    for i in 0..d.keys.len() { a.ui.set("say:${d.keys[i]}", d.kids[i].text) }
+    a.relook()
+    a.pages = [Page { name: a.tab.clone(), id: "", key: key(a.tab), since: 0.0, back: false }]
+    let s: J = parsed(session)
+    if s.s("token").is_empty() || s.s("server") != a.server { return }
+    if s.f("until") > 0.0 && s.f("until") < a.ui.now { a.why = "Your session ended. Sign in again."; return }
+    a.token = s.s("token").to_owned()
+    a.ends = s.f("until")
+    a.state = CHECK
+    // Knowing who it was the last time, the first screen needn't wait for the answer.
+    a.d.me = parsed("{}")
+    if a.settings.at("me") is .Some(m) { a.d.me = m.to_owned(); a.d.perms = u64_of(m.s("permissions")); a.d.user = m.n("staff"); if a.d.allowed() { a.state = IN } }
+    a.enter()
+}
+
+pub fn u64_of(s: str) -> u64 { try { std.num.parse_u64(s)? } catch { _ => 0 } }
+
+/// After a fault: says so, and carries on where the app opens.
+pub fn App.broke(mut a: App) { a.tell("Something broke and the screen was started again.", true) }
+
+pub fn App.relook(mut a: App) {
+    a.ui.look = look_of(a.ui.theme, a.ui.night)
+    a.ui.blocks.clear()
+    a.out.push(.Bars(!a.ui.look.dark))
+    a.dirty = true
+}
+
+pub fn App.clock(mut a: App, mono: f64, wall: f64) { a.ui.t = std.num.max(a.ui.t, mono); a.ui.now = wall }
+pub fn App.mono(a: App) -> f64 { a.ui.t }
+
+pub fn App.keep(mut a: App) {
+    a.settings.set("theme", a.ui.theme.clone())
+    a.settings.set("tab", json_say(a.tab))
+    a.settings.set("queue", json_say(a.ui.get("queue").to_owned()))
+    a.out.push(.Keep { key: "settings", value: a.settings.write() })
+}
+fn App.keep_drafts(mut a: App) {
+    let o: J = json_obj()
+    for k in a.ui.form.keys_view() { if k.starts_with("say:") { let v: str = a.ui.get(k).to_owned(); if !v.trim().is_empty() { o.set(k[4..].clone(), json_say(v)) } } }
+    a.out.push(.Keep { key: "drafts", value: o.write() })
+    a.drafts_at = 0.0
+}
+
+pub fn App.tell(mut a: App, s: str, bad: bool) { a.say = s.clone(); a.say_bad = bad; a.say_at = a.ui.t; a.dirty = true; if bad { a.out.push(.Buzz(2)) } }
+
+// ── asking the backend ──────────────────────────────────────────────────────────────────────
+
+fn App.http(mut a: App, kind: u8, method: str, url: str, body: str, move heads: Vec<str>, wait_ms: u64, path: str, move ask: Ask) -> u64 {
+    a.ids += 1
+    let parts: Vec<str> = [method.clone(), url.clone(), body.clone()]
+    for h in move heads { parts.push(move h) }
+    a.reqs.push(Req { id: a.ids, kind, path: path.clone(), at: a.ui.t, turn: a.sign.turn, ask: move ask })
+    a.out.push(.Http { id: a.ids, wait_ms, parts: move parts })
+    a.ids
+}
+pub fn no_ask() -> Ask { Ask { key: "", method: "", path: "", body: "" } }
+
+fn App.heads(a: App, body: bool) -> Vec<str> {
+    let h: Vec<str> = ["Authorization", "Bearer ${a.token}", "Accept", "application/json"]
+    if body { h.push("Content-Type"); h.push("application/json") }
+    h
+}
+
+fn App.fetch(mut a: App, i: u64) {
+    let path: str = a.d.docs[i].path.clone()
+    if path == PHONE_PICTURES {
+        a.ids += 1
+        a.reqs.push(Req { id: a.ids, kind: Q_DOC, path: path.clone(), at: a.ui.t, turn: 0, ask: no_ask() })
+        a.out.push(.Gallery(a.ids))
+        a.d.docs[i].busy = a.ids
+        a.d.docs[i].stale = false
+        return
+    }
+    let url: str = if path.starts_with("http") { path.clone() } else { "${a.server}${full(path)}" }
+    let h: Vec<str> = a.heads(false)
+    let id: u64 = a.http(Q_DOC, "GET", url, "", move h, 0, path, no_ask())
+    a.d.docs[i].busy = id
+    a.d.docs[i].stale = false
+}
+
+/// Loads what the last frame needed and doesn't have, or has had for too long.
+fn App.supply(mut a: App) {
+    if a.state != IN && a.state != CHECK { a.ui.needs.clear(); return }
+    let needs: Vec<Need> = std.mem.take(mut a.ui.needs)
+    for n in needs {
+        let i: u64 = match a.d.find(n.path) {
+            .Some(i) => i,
+            .None => { a.d.docs.push(Doc { path: n.path.clone(), v: json_nil(), at: 0.0, busy: 0, stale: true, status: 0, bad: "", tries: 0, next: 0.0, seen: 0, rev: 0 }); a.d.docs.len() - 1 },
+        }
+        a.d.docs[i].seen = a.ui.frame
+        let d: view Doc = a.d.docs[i]
+        if d.busy != 0 || a.ui.t < d.next { continue }
+        // What the backend refused stays refused until something asks again.
+        if d.tries > 0 && !d.stale && d.status >= 400 && d.status < 500 && d.status != 429 { continue }
+        if d.stale || d.at == 0.0 || a.ui.t - d.at > n.age { a.fetch(i) }
+    }
+    if a.d.docs.len() > 160 {
+        let kept: Vec<Doc> = []
+        let now: u64 = a.ui.frame
+        for x in move std.mem.take(mut a.d.docs) { if x.busy != 0 || now - x.seen < 4000 { kept.push(move x) } }
+        a.d.docs = move kept
+    }
+}
+
+pub fn App.send(mut a: App, move k: Ask) {
+    if a.d.sent(k.key) { return }
+    a.d.busy.push(k.key.clone())
+    let has: bool = !k.body.is_empty()
+    let h: Vec<str> = a.heads(has)
+    let url: str = "${a.server}${full(k.path)}"
+    let _ = a.http(Q_ASK, k.method.clone(), url, k.body.clone(), move h, 0, k.path.clone(), move k)
+    a.dirty = true
+}
+
+/// Puts a message on its way, and into the conversation at once.
+pub fn App.post(mut a: App, ticket: str, text: str, mode: str, body: str, path: str) {
+    a.ids += 1
+    a.d.sending.push(Sending { key: "send${a.ids}", ticket: ticket.clone(), text: text.clone(), mode: mode.clone(), at: a.ui.now, bad: "", path: path.clone(), body: body.clone(), id: "", pics: texts(a.ui.get("pics.now")), done: [], then: a.ui.get("next:$ticket").to_owned() })
+    let top: u64 = a.pages.len() - 1
+    if a.pages[top].name == "ticket" && a.pages[top].id == ticket { let r: u64 = a.ui.roll_of(a.pages[top].key); a.ui.rolls[r].stick = true; a.ui.rolls[r].aim = END }
+    a.ui.set("next:$ticket", "")
+    a.post_again(a.d.sending.len() - 1)
+}
+fn App.post_again(mut a: App, i: u64) {
+    a.d.sending[i].bad = ""
+    a.dirty = true
+    if a.d.sending[i].done.len() < a.d.sending[i].pics.len() { a.upload(i); return }
+    let s: view Sending = a.d.sending[i]
+    let (k, path, body) = (s.key.clone(), s.path.clone(), s.body.clone())
+    let h: Vec<str> = a.heads(true)
+    let url: str = "${a.server}${full(path)}"
+    let _ = a.http(Q_SEND, "POST", url, body, move h, 0, path, Ask { key: move k, method: "POST", path: "", body: "" })
+    a.dirty = true
+}
+
+pub fn App.answered(mut a: App, id: u64, status: i64, cookie: str, after: str, bad: str, body: str) {
+    if a.files.get_view(id) is .Some(name) {
+        let n: str = name.to_owned()
+        let _ = a.files.remove(id)
+        if status == 200 { a.tell("Saved $n to Downloads", false) } else { a.tell("Couldn't save $n. ${if status == 0 { bad.clone() } else { why(status, parsed(body)) }}", true) }
+        return
+    }
+    let r: Option<Req> = .None
+    for i in 0..a.reqs.len() { if a.reqs[i].id == id { r = a.reqs.try_remove(i); break } }
+    let .Some(q) = move r else { return }
+    a.dirty = true
+    match q.kind {
+        Q_SIGN => { if q.turn == a.sign.turn { a.signed(q.path, status, cookie, bad, body) }; return },
+        Q_BYE => return,
+        _ => {},
+    }
+    if status == 401 && a.token.len() > 0 && a.state != OUT { a.leave("Your session ended. Sign in again."); return }
+    let ok: bool = status >= 200 && status < 300
+    let v: J = if body.is_empty() { json_nil() } else if ok && q.kind == Q_DOC && q.path.ends_with("/content") { json_say(body) } else { parsed(body) }
+    match q.kind {
+        Q_DOC => a.arrived(q.path, id, status, ok, after, move v),
+        Q_PIC => a.uploaded(q.ask.key, status, ok, v),
+        Q_SEND => a.posted(q.ask.key, status, ok, v),
+        _ => {
+            let busy: Vec<str> = []
+            for k in a.d.busy { if k != q.ask.key { busy.push(k.clone()) } }
+            a.d.busy = move busy
+            for s in q.ask.stale { a.d.spoil(s) }
+            if ok { if !q.ask.note.is_empty() { a.tell(q.ask.note, false) } }
+            a.after(q.ask, ok, status, v)
+        },
+    }
+}
+
+/// What an error's body says: its code and its message.
+pub fn why(status: i64, v: J) -> str { trouble(status, v.s("error").to_owned(), v.s("message").to_owned()) }
+
+fn App.arrived(mut a: App, path: str, id: u64, status: i64, ok: bool, after: str, move v: J) {
+    let i: u64 = match a.d.find(path) { .Some(i) => i, .None => return }
+    if a.d.docs[i].busy != id { return }
+    a.d.docs[i].busy = 0
+    a.d.docs[i].status = status
+    if ok {
+        a.d.docs[i].v = move v
+        a.d.docs[i].at = a.ui.t
+        a.d.docs[i].bad = ""
+        a.d.docs[i].tries = 0
+        a.d.docs[i].rev += 1
+        if path == "/v1/me" { a.met() }
+        else if path == "/me/status" { let n: i64 = a.d.docs[i].v.n("user_id"); if n != a.d.user { a.d.user = n; a.met() } }
+        else if path.starts_with("/tickets/") { a.settle(path) }
+        return
+    }
+    a.d.docs[i].bad = why(status, v)
+    a.d.docs[i].tries += 1
+    let n: u64 = a.d.docs[i].tries
+    // The line, the server and its limits get better by themselves. A refusal doesn't.
+    if status == 0 || status >= 500 || status == 429 {
+        let wait: f64 = if status == 429 { std.num.max(number(after), 5.0) } else { std.num.min(30.0, 1.5 * (1 << std.num.min(n, 5)).to_f64()) }
+        a.d.docs[i].next = a.ui.t + wait
+        a.d.docs[i].stale = true
+    }
+    if path == "/v1/me" && a.state == CHECK { a.why = a.d.docs[i].bad.clone() }
+    if path == "/v1/me" && status == 403 { a.leave("This account can't sign in to Polyfrost Support.") }
+}
+
+/// The backend said who we are.
+fn App.met(mut a: App) {
+    if a.d.has("/v1/me") { a.d.me = a.d.doc("/v1/me").to_owned(); a.d.perms = u64_of(a.d.me.s("permissions")) }
+    let m: J = json_obj()
+    m.set("username", json_say(a.d.me.s("username").to_owned()))
+    m.set("uuid", json_say(a.d.me.s("uuid").to_owned()))
+    m.set("permissions", json_say(a.d.me.s("permissions").to_owned()))
+    m.set("staff", json_num(a.d.user))
+    a.settings.set("me", move m)
+    a.keep()
+    if a.d.has("/v1/me") { a.state = if a.d.allowed() { IN } else { SHUT }; a.why = ""; if a.state == IN { a.listen_live() } }
+}
+
+/// Takes the messages that have arrived in the conversation off the list of those on their way.
+fn App.settle(mut a: App, path: str) {
+    let kept: Vec<Sending> = []
+    let all: Vec<Sending> = std.mem.take(mut a.d.sending)
+    for s in move all {
+        let there: bool = false
+        if !s.id.is_empty() && path == ticket_path(s.ticket, "") { for m in a.d.doc(path).l("messages") { if m.s("id") == s.id { there = true } } }
+        if !there { kept.push(move s) }
+    }
+    a.d.sending = move kept
+}
+
+fn App.posted(mut a: App, k: str, status: i64, ok: bool, v: J) {
+    let i: u64 = 0
+    while i < a.d.sending.len() && a.d.sending[i].key != k { i += 1 }
+    if i == a.d.sending.len() { return }
+    let ticket: str = a.d.sending[i].ticket.clone()
+    a.d.spoil(ticket_path(ticket, ""))
+    a.d.spoil("/tickets?")
+    a.d.spoil("/feed")
+    a.d.spoil("/me/status")
+    if ok {
+        let next: str = a.d.sending[i].then.clone()
+        let m: str = v.s("message.id").to_owned()
+        if m.is_empty() { let _ = a.d.sending.try_remove(i) } else { a.d.sending[i].id = move m }
+        if v.b("claimed") { a.tell("You claimed this ticket by replying.", false) }
+        if !next.is_empty() { a.said(ticket, next) }
+        return
+    }
+    a.d.sending[i].bad = why(status, v)
+    a.tell(a.d.sending[i].bad.clone(), true)
+    let code: view str = v.s("error")
+    if code == "not_owner" || code == "agent_owner" { a.sheet("owner", ticket) }
+}
+
+// ── what the phone tells ────────────────────────────────────────────────────────────────────
+
+pub fn App.front(mut a: App, on: bool) {
+    a.front = on
+    a.dirty = true
+    if on {
+        // Everything may have changed while the app was away.
+        if a.ui.t - a.fronted > 8.0 && a.state == IN { a.d.spoil("/") }
+        if a.state == IN && !a.stream_on { a.wait = 2.0; a.listen_live() }
+        if a.sign.poll_at > 0.0 { a.sign.poll_at = a.ui.t + 0.3 }
+    } else {
+        a.keep_drafts()
+        if a.sheets.is_empty() || a.ui.focus.is_empty() { a.blur() }
+    }
+    a.fronted = a.ui.t
+}
+
+pub fn App.typed(mut a: App, s: str, _at: i64, seq: u64, tall: f64) {
+    if a.editing.is_empty() || seq != a.seq { return }
+    a.ui.covered = true
+    a.ui.tall = tall.to_f32()
+    if a.ui.get(a.editing) != s {
+        a.ui.set(a.editing.clone(), s)
+        a.ui.typed_at = a.ui.t
+        if a.editing.starts_with("say:") { a.drafts_at = a.ui.t + 1.5 }
+    }
+    a.dirty = true
+}
+/// The keyboard was put away, and the text box with it.
+pub fn App.edit_gone(mut a: App, seq: u64) { if seq != a.seq { return }; a.editing = ""; a.ui.covered = false; a.ui.focus = ""; a.ui.ime = 0.0; a.dirty = true }
+
+fn App.blur(mut a: App) {
+    if !a.editing.is_empty() { a.out.push(.EditClose) }
+    a.editing = ""
+    a.ui.focus = ""
+    a.ui.covered = false
+    a.ui.ime = 0.0
+    a.dirty = true
+}
+
+pub fn App.photo(mut a: App, id: u64, p: u64, w: f64, h: f64) {
+    let old: u64 = 0
+    let found: bool = false
+    for x in mut a.d.photos { if x.id == id { found = true; old = x.ref; x.ref = p; x.w = w.to_f32(); x.h = h.to_f32(); x.bad = p == 0 } }
+    if old != 0 { a.out.push(.DropPhoto(old)) }
+    if !found && p != 0 { a.out.push(.DropPhoto(p)) }
+    a.dirty = true
+}
+
+pub fn App.sized(mut a: App, w: f64, h: f64, _k: f64, dark: bool) {
+    a.ui.w = w.to_f32()
+    a.ui.h = h.to_f32()
+    if dark != a.ui.night { a.ui.night = dark; a.relook() }
+    a.dirty = true
+}
+pub fn App.inset(mut a: App, top: f64, bottom: f64, left: f64, right: f64, ime: f64) {
+    a.ui.top = top.to_f32()
+    a.ui.bottom = bottom.to_f32()
+    a.ui.left = left.to_f32()
+    a.ui.right = right.to_f32()
+    a.ui.ime = if a.editing.is_empty() { 0.0 } else { ime.to_f32() }
+    a.dirty = true
+}
+
+pub fn App.back(mut a: App) {
+    a.dirty = true
+    if !a.editing.is_empty() { a.blur(); return }
+    if a.sign.step != 0 { a.stop_signing(""); return }
+    let i: u64 = a.sheets.len()
+    while i > 0 { i -= 1; if !a.sheets[i].leaving { a.sheets[i].leaving = true; return } }
+    if a.state == IN && a.pages.len() > 1 { a.pop() ; return }
+    if a.state == IN && a.tab != "home" { a.go_tab("home"); return }
+    a.out.push(.Home)
+}
+
+pub fn App.touch(mut a: App, kind: u32, x: f64, y: f64, t: f64) { a.ui.touch(kind, x.to_f32(), y.to_f32(), t); a.dirty = true }
+
+// ── live updates ────────────────────────────────────────────────────────────────────────────
+
+pub fn App.listen_live(mut a: App) {
+    if a.token.is_empty() || a.stream_on { return }
+    a.ids += 1
+    a.stream = a.ids
+    a.stream_on = true
+    a.buffer = ""
+    a.d.retry = 0.0
+    a.out.push(.Stream { id: a.stream, parts: ["GET", "${a.server}/v1/admin/support/events", "", "Authorization", "Bearer ${a.token}", "Accept", "text/event-stream", "Cache-Control", "no-cache"] })
+}
+
+pub fn App.streamed(mut a: App, id: u64, first: bool, s: str) {
+    if id != a.stream { return }
+    if first {
+        a.d.live = true
+        a.wait = 2.0
+        a.d.retry = 0.0
+        if a.opened { a.spoil_soon("/tickets"); a.spoil_soon("/feed"); a.spoil_soon("/link-approvals"); a.spoil_soon("/test-builds") }
+        a.opened = true
+        a.dirty = true
+    }
+    a.buffer.push(s.replace("\r", ""))
+    loop {
+        let end: u64 = try { a.buffer.find("\n\n")? } catch { _ => break }
+        let event: str = a.buffer[0..end].clone()
+        a.buffer = a.buffer[end + 2..].clone()
+        let name: str = ""
+        let data: str = ""
+        for l in event.lines() {
+            if l.starts_with("event:") { name = l[6..].trim() }
+            else if l.starts_with("data:") { if !data.is_empty() { data.push("\n") }; data.push(if l.starts_with("data: ") { l[6..] } else { l[5..] }) }
+        }
+        if !name.is_empty() { a.happened(name, parsed(data)) }
+    }
+    if a.buffer.len() > 2_000_000 { a.buffer = "" }
+}
+
+fn App.spoil_soon(mut a: App, start: str) {
+    for s in a.spoiled { if s == start { return } }
+    a.spoiled.push(start.clone())
+    if a.spoil_at == 0.0 { a.spoil_at = a.ui.t + 0.35 }
+}
+
+fn App.happened(mut a: App, name: str, v: J) {
+    let t: str = v.s("ticket_id").to_owned()
+    if t.is_empty() { t = v.s("ticket.id").to_owned() }
+    match name {
+        "resync" => a.spoil_soon("/"),
+        "feed_upsert" | "feed_remove" => a.spoil_soon("/feed"),
+        "link_approval" => { a.spoil_soon("/link-approvals"); a.spoil_soon("/feed"); if !t.is_empty() { a.spoil_soon(ticket_path(t, "")) } },
+        "test_build_updated" => { a.spoil_soon("/test-builds"); if !t.is_empty() { a.spoil_soon(ticket_path(t, "")) } },
+        "agent_progress" => { if !t.is_empty() { a.d.steps.insert(move t, v.s("text").to_owned()); a.dirty = true } },
+        _ => {
+            a.spoil_soon("/tickets?")
+            if !t.is_empty() {
+                a.spoil_soon(ticket_path(t, ""))
+                if name == "message" { let _ = a.d.steps.remove(t) }
+            }
+        },
+    }
+}
+
+pub fn App.stream_ended(mut a: App, id: u64, status: i64) {
+    if id != a.stream { return }
+    a.stream_on = false
+    a.d.live = false
+    a.dirty = true
+    if status == 401 { a.leave("Your session ended. Sign in again."); return }
+    if status == 403 || status == 404 { a.d.retry = -1.0; return }
+    a.d.retry = a.ui.t + a.wait
+    a.wait = std.num.min(30.0, a.wait * 2.0)
+}
+
+// ── time ────────────────────────────────────────────────────────────────────────────────────
+
+/// Whatever is due by now, and when to look again.
+pub fn App.tick(mut a: App) {
+    let t: f64 = a.ui.t
+    if a.spoil_at > 0.0 && t >= a.spoil_at { a.spoil_at = 0.0; for s in move std.mem.take(mut a.spoiled) { a.d.spoil(s) }; a.dirty = true }
+    if a.drafts_at > 0.0 && t >= a.drafts_at { a.keep_drafts() }
+    if a.state == IN && a.front && a.d.retry > 0.0 && t >= a.d.retry && !a.stream_on { a.listen_live() }
+    if a.front && a.sign.poll_at > 0.0 && t >= a.sign.poll_at { a.sign_poll() }
+    if a.sign.step != 0 && a.sign.until > 0.0 && t > a.sign.until { a.stop_signing("That took too long. Try again.") }
+    // A request that was lost altogether.
+    let lost: u64 = 0
+    for q in a.reqs { if t - q.at > 75.0 { lost = q.id; break } }
+    if lost != 0 { a.answered(lost, 0, "", "", "", "") }
+    if !a.say.is_empty() && t - a.say_at > 4.6 { a.say = ""; a.dirty = true }
+
+    let next: f64 = t + 30.0
+    let soon = [a.spoil_at, a.drafts_at, if a.stream_on || !a.front || a.state != IN { 0.0 } else { a.d.retry }, a.sign.poll_at, if a.sign.step != 0 { a.sign.until } else { 0.0 }, if a.say.is_empty() { 0.0 } else { a.say_at + 4.7 }, if a.ui.f.hot != 0 && a.ui.f.hot_kind == TAP_HOLD { a.ui.f.t + HOLD + 0.01 } else { 0.0 }]
+    for x in soon { if x > 0.0 && x < next { next = x } }
+    if a.front { for d in a.d.docs { if d.stale && d.busy == 0 && d.next > t && d.next < next { next = d.next } } }
+    if t - a.minute > 30.0 || a.ui.f.hot != 0 && a.ui.f.hot_kind == TAP_HOLD && t - a.ui.f.t > HOLD { a.minute = t; a.dirty = true }
+    for d in a.d.docs { if d.stale && d.busy == 0 && d.next > 0.0 && d.next <= t && a.ui.frame - d.seen < 3 { a.dirty = true; break } }
+    a.wake_at = if a.front { std.num.max(next, t + 0.004) } else { 0.0 }
+}
+
+// ── coming and going ────────────────────────────────────────────────────────────────────────
+
+/// There's a session: finds out who it belongs to and starts listening.
+pub fn App.enter(mut a: App) {
+    a.ui.need("/v1/me", 0.0)
+    a.ui.need("/me/status", 0.0)
+    a.supply()
+    if a.state == IN { a.listen_live() }
+    a.dirty = true
+}
+
+/// Forgets the session and everything seen with it.
+pub fn App.leave(mut a: App, reason: str) {
+    a.token = ""
+    a.ends = 0.0
+    a.state = OUT
+    a.why = reason.clone()
+    a.out.push(.Lock { key: "session", value: "" })
+    a.out.push(.Stream { id: 0, parts: [] })
+    a.stream = 0
+    a.stream_on = false
+    a.opened = false
+    a.d.live = false
+    a.d.retry = 0.0
+    a.d.docs.clear()
+    a.d.busy.clear()
+    a.d.steps.clear()
+    a.reqs.clear()
+    a.sheets.clear()
+    a.blur()
+}
+
+pub fn App.sign_out(mut a: App) {
+    let h: Vec<str> = ["Origin", ORIGIN, "Cookie", "__Host-plus_session=${a.token}", "Accept", "application/json"]
+    let url: str = "${a.server}/v1/dashboard/logout"
+    a.leave("")
+    let _ = a.http(Q_BYE, "POST", url, "", move h, 0, "", no_ask())
+    a.settings.set("me", json_nil())
+    a.d.me = json_nil()
+    a.d.perms = 0
+    a.d.user = 0
+    a.d.sending.clear()
+    a.ui.forget("say:")
+    a.keep_drafts()
+    a.keep()
+    a.go_tab("home")
+}
+
+// ── moving between pages ────────────────────────────────────────────────────────────────────
+
+pub fn App.go_tab(mut a: App, name: str) {
+    if a.pages.len() == 1 && a.tab == name {
+        // The tab that's open already goes back to its top.
+        let i: u64 = a.ui.roll_of(key(name))
+        a.ui.rolls[i].aim = 0.0
+        a.dirty = true
+        return
+    }
+    a.blur()
+    a.tab = name.clone()
+    a.pages = [Page { name: name.clone(), id: "", key: key(name), since: a.ui.t, back: false }]
+    a.keep()
+    a.dirty = true
+}
+
+pub fn App.go(mut a: App, name: str, id: str) {
+    a.blur()
+    let k: u64 = key_s(name, id)
+    if a.pages[a.pages.len() - 1].key == k { return }
+    // An old notice would cover what's at the top of the new page.
+    if a.ui.t - a.say_at > 0.5 { a.say = "" }
+    a.pages.push(Page { name: name.clone(), id: id.clone(), key: k, since: a.ui.t, back: false })
+    let i: u64 = a.ui.roll_of(k)
+    a.ui.rolls[i] = Roll { id: k, pos: 0.0, vel: 0.0, max: 0.0, view: 0.0, total: 0.0, pull: 0.0, aim: -1.0, stick: name == "ticket", kind: ROLL, seen: a.ui.frame }
+    a.dirty = true
+}
+
+pub fn App.pop(mut a: App) {
+    a.blur()
+    if a.pages.len() > 1 { let _ = a.pages.try_pop() }
+    let i: u64 = a.pages.len() - 1
+    a.pages[i].since = a.ui.t
+    a.pages[i].back = true
+    a.dirty = true
+}
+
+pub fn App.sheet(mut a: App, name: str, id: str) {
+    a.blur()
+    let k: u64 = key_s("sheet:$name", id)
+    for s in a.sheets { if s.key == k && !s.leaving { return } }
+    // What was typed for one ticket never ends up in a sheet about another.
+    let form: str = match name { "resolve" => "resolve.", "flag" => "flag.", "merge" => "mg.", "block" => "bl.", "issue" => "is.", "snooze" => "sn.", "release watch" => "rw.", "escalate" => "es.", "hand back" => "back.", "split" => "split.subject", "erase" => "er.", "export" => "xp.", _ => "" }
+    if !form.is_empty() && (name == "resolve" || a.ui.get("last:$name") != id) { a.ui.forget(form); a.ui.set("last:$name", id) }
+    if name == "attach" { a.ui.set("attach.to", id) }
+    a.sheets.push(Layer { name: name.clone(), id: id.clone(), key: k, k: 0.0, leaving: false })
+    let i: u64 = a.ui.roll_of(k)
+    a.ui.rolls[i] = Roll { id: k, pos: 0.0, vel: 0.0, max: 0.0, view: 0.0, total: 0.0, pull: 0.0, aim: -1.0, stick: false, kind: SHEET, seen: a.ui.frame }
+    a.ui.f.zoom = 1.0
+    a.ui.f.zx = 0.0
+    a.ui.f.zy = 0.0
+    a.dirty = true
+}
+pub fn App.shut(mut a: App) {
+    a.blur()
+    let i: u64 = a.sheets.len()
+    while i > 0 { i -= 1; if !a.sheets[i].leaving { a.sheets[i].leaving = true; break } }
+    a.dirty = true
+}
+pub fn App.shut_all(mut a: App) { a.blur(); for i in 0..a.sheets.len() { a.sheets[i].leaving = true }; a.dirty = true }
+
+fn App.perform(mut a: App) {
+    let n: u64 = 0
+    while !a.ui.acts.is_empty() && n < 50 {
+        n += 1
+        a.dirty = true
+        let todo: Vec<Act> = std.mem.take(mut a.ui.acts)
+        for x in move todo {
+            match move x {
+                .Go { page, id } => a.go(page, id),
+                .Tab(name) => a.go_tab(name),
+                .Back => { if a.pages.len() > 1 { a.pop() } else { a.back() } },
+                .Sheet { name, id } => a.sheet(name, id),
+                .Shut => a.shut(),
+                .Send(k) => a.send(move k),
+                .Again(s) => a.d.spoil(s),
+                .Open(s) => a.out.push(.Open(move s)),
+                .Copy(s) => { a.out.push(.Copy(move s)); a.tell("Copied", false) },
+                .Share(s) => a.out.push(.Share(move s)),
+                .Focus(s) => a.focus(s),
+                .Blur => a.blur(),
+                .Say(s) => a.tell(s, false),
+                .Keep => { a.keep(); a.relook() },
+                .SignIn(here) => a.sign_in(here),
+                .SignOut => a.sign_out(),
+                .Stop => a.stop_signing(""),
+                .File { ready, parts } => a.save_file(ready, move parts),
+                .Do { what, id } => a.act(what, id),
+            }
+        }
+    }
+}
+
+pub fn App.focus(mut a: App, name: str) {
+    if a.ui.focus == name && !a.editing.is_empty() { return }
+    // The next drawing says where the field is; `seat` then puts the text box there.
+    a.editing = ""
+    a.ui.covered = false
+    a.ui.tall = 0.0
+    a.ui.focus = name.clone()
+    a.dirty = true
+}
+
+/// Puts the phone's own text box where the focused field was drawn.
+fn App.seat(mut a: App) {
+    if a.ui.focus.is_empty() { return }
+    if !a.ui.seated {
+        // It wasn't drawn: its page is gone.
+        if a.editing.is_empty() { a.ui.focus = "" } else { a.blur() }
+        return
+    }
+    let s: view EditBox = a.ui.seat
+    if a.editing != a.ui.focus {
+        let t: str = a.ui.get(a.ui.focus).to_owned()
+        a.editing = a.ui.focus.clone()
+        a.seated = a.ui.seat.clone()
+        let e: EditBox = a.ui.seat.clone()
+        e.text = t.clone()
+        e.at = -1
+        a.seq += 1
+        a.out.push(.Edit(move e, a.seq))
+        return
+    }
+    let o: view EditBox = a.seated
+    if s.x != o.x || s.y != o.y || s.w != o.w || s.h != o.h {
+        a.out.push(.EditMove { x: s.x, y: s.y, w: s.w, h: s.h })
+        a.seated = a.ui.seat.clone()
+    }
+}
+
+/// Changes a field from here, also while it's being typed in.
+pub fn App.write(mut a: App, name: str, text: str) {
+    a.ui.set(name.clone(), text)
+    if a.editing == name { a.seq += 1; a.out.push(.Type { text: text.clone(), at: -1, seq: a.seq }) }
+    a.dirty = true
+}
+
+fn App.save_file(mut a: App, ready: bool, move parts: Vec<str>) {
+    a.ids += 1
+    let p: Vec<str> = ["GET", if ready { "" } else if parts[0].starts_with("http") { parts[0].clone() } else { "${a.server}${full(parts[0])}" }, if ready { parts[0].clone() } else { "" }, parts[1].clone(), parts[2].clone()]
+    if !ready && !parts[0].starts_with("http") { for h in a.heads(false) { p.push(h.clone()) } }
+    a.files.insert(a.ids, parts[1].clone())
+    a.out.push(.File { id: a.ids, ready, parts: move p })
+    a.tell("Saving ${parts[1]}…", false)
+}
+
+// ── drawing ─────────────────────────────────────────────────────────────────────────────────
+
+pub fn App.draw(mut a: App, t: f64) needs { Canvas } {
+    a.dirty = false
+    a.ui.frame += 1
+    a.ui.dt = std.num.clamp((t - a.drawn).to_f32(), 0.001, 0.05)
+    if t - a.drawn > 0.25 { a.ui.dt = 0.008 }
+    a.drawn = t
+    a.ui.t = std.num.max(a.ui.t, t)
+    a.ui.moving = false
+    a.ui.step()
+    a.ui.spots.clear()
+    a.ui.wants.clear()
+    a.ui.cuts.clear()
+    a.ui.cut = Cut { x: 0.0, y: 0.0, w: a.ui.w, h: a.ui.h }
+    a.ui.seated = false
+    a.ui.page = 0
+    a.ui.again = false
+    if a.refreshing > 0.0 {
+        let on: bool = a.ui.t - a.refreshing < 0.4
+        for x in a.d.docs { if x.busy != 0 && x.at > 0.0 { on = true } }
+        if on && a.ui.t - a.refreshing < 10.0 { a.ui.again = true; a.ui.moving = true } else { a.refreshing = 0.0 }
+    }
+    if a.state != IN {
+        a.ui.live = true
+        page_gate(mut a.ui, a.d, a.sign, a.state, a.why, a.server)
+    } else { a.draw_pages() }
+    a.draw_say()
+
+    // What was pressed or held but isn't there any more.
+    a.ui.f.fire = 0
+    a.ui.f.held = 0
+    if a.ui.pulled != 0 { a.again(); a.ui.pulled = 0 }
+    if a.ui.shut_due != 0 { a.ui.shut_due = 0; a.shut() }
+    a.supply()
+    if a.ui.buzz != 0 { a.out.push(.Buzz(a.ui.buzz)); a.ui.buzz = 0 }
+    // What a tap focuses now is only drawn, and so given its place, in the next frame.
+    a.seat()
+    a.perform()
+    a.pictures()
+    a.ui.sweep()
+    if a.ui.moving { a.dirty = true }
+}
+
+/// Loads again whatever this page shows.
+fn App.again(mut a: App) { for n in a.ui.needs { for i in 0..a.d.docs.len() { if a.d.docs[i].path == n.path { a.d.docs[i].stale = true; a.d.docs[i].tries = 0; a.d.docs[i].next = 0.0 } } }; a.refreshing = a.ui.t }
+
+fn App.draw_pages(mut a: App) needs { Canvas } {
+    let n: u64 = a.pages.len()
+    let p: Page = a.pages[n - 1].clone()
+    let over: bool = false
+    for s in a.sheets { if !s.leaving { over = true } }
+    a.ui.live = !over
+    let k: f32 = std.num.clamp(((a.ui.t - p.since) / 0.2).to_f32(), 0.0, 1.0)
+    let e: f32 = 1.0 - (1.0 - k) * (1.0 - k) * (1.0 - k)
+    let nav: bool = n == 1
+    if k < 1.0 {
+        a.ui.moving = true
+        Canvas.shift((1.0 - e) * (if nav { 0.0 } else if p.back { -22.0 } else { 30.0 }), 0.0)
+        Canvas.group(-40.0, 0.0, a.ui.w + 80.0, a.ui.h, 0.25 + 0.75 * e, 1.0)
+    }
+    a.ui.from = a.ui.top
+    a.ui.till = a.ui.h - std.num.max(a.ui.bottom, a.ui.ime)
+    if nav { a.ui.till = a.ui.h - a.ui.bottom - 66.0; if a.ui.ime > 0.0 { a.ui.till = a.ui.h - a.ui.ime } }
+    draw_page(mut a.ui, a.d, p)
+    if k < 1.0 { Canvas.unclip(); Canvas.unclip() }
+    if nav && a.ui.ime == 0.0 { a.draw_nav() }
+    a.draw_sheets()
+}
+
+fn App.draw_nav(mut a: App) needs { Canvas } {
+    let l: Look = a.ui.look
+    let h: f32 = 66.0 + a.ui.bottom
+    let y: f32 = a.ui.h - h
+    Canvas.rect(0.0, y, a.ui.w, h, 0.0, if l.dark { l.low } else { l.card })
+    let names: [str; 4] = ["home", "tickets", "feed", "more"]
+    let words: [str; 4] = ["Home", "Tickets", "Feed", "More"]
+    let icons: [u32; 4] = [I_HOUSE, I_INBOX, I_BELL, I_LAYOUT_GRID]
+    let w: f32 = a.ui.w / 4.0
+    let more: bool = !a.d.doc("/feed").items().is_empty()
+    for i in 0..4u64 {
+        let x: f32 = w * i.to_f32()
+        let me: u64 = key_s("nav", names[i])
+        if a.ui.tap(me, x, y, w, h) { a.ui.acts.push(.Tab(names[i].clone())) }
+        let on: bool = a.tab == names[i]
+        let k: f32 = a.ui.ease(me, if on { 1.0 } else { 0.0 }, 20.0)
+        let pw: f32 = 34.0 + 24.0 * k
+        Canvas.rect(x + w / 2.0 - pw / 2.0, y + 9.0, pw, 30.0, 15.0, faint(l.pick, k))
+        Canvas.icon(icons[i], x + w / 2.0 - 10.5, y + 13.5, 21.0, mix(l.dim, l.on_pick, k))
+        if i == 2 && more && !on { Canvas.rect(x + w / 2.0 + 6.0, y + 11.0, 8.0, 8.0, 4.0, l.main) }
+        a.ui.mid(words[i], x + w / 2.0, y + 51.0, 11.0, if on { BOLD } else { MED }, MID, if on { l.ink } else { l.dim })
+    }
+}
+
+fn App.draw_sheets(mut a: App) needs { Canvas } {
+    let i: u64 = 0
+    while i < a.sheets.len() {
+        let s: Layer = a.sheets[i].clone()
+        let last: bool = true
+        for j in i + 1..a.sheets.len() { if !a.sheets[j].leaving { last = false } }
+        a.ui.live = last && !s.leaving
+        let known: bool = s.name == "picture" || a.ui.rolls[a.ui.roll_of(s.key)].total > 0.0
+        let to: f32 = if s.leaving { 0.0 } else { 1.0 }
+        if known || s.leaving { s.k += (to - s.k) * (1.0 - std.f32.exp(-19.0 * a.ui.dt)) }
+        if std.f32.abs(to - s.k) < 0.003 { s.k = to } else { a.ui.moving = true }
+        if s.leaving && s.k <= 0.01 { let _ = a.sheets.try_remove(i); continue }
+        a.sheets[i].k = s.k
+        Canvas.rect(0.0, 0.0, a.ui.w, a.ui.h, 0.0, faint(0x000000FF, 0.58 * s.k))
+        if s.name == "picture" { draw_picture(mut a.ui, a.d, s) } else { a.draw_sheet(s) }
+        i += 1
+    }
+    a.ui.live = true
+}
+
+fn App.draw_sheet(mut a: App, s: Layer) needs { Canvas } {
+    let l: Look = a.ui.look
+    if a.ui.tap(key_n("scrim", s.key), 0.0, 0.0, a.ui.w, a.ui.h) { a.ui.acts.push(.Shut) }
+    let r: Roll = a.ui.rolls[a.ui.roll_of(s.key)]
+    let low: f32 = a.ui.h - a.ui.ime
+    let foot: f32 = if a.ui.ime > 0.0 { 8.0 } else { a.ui.bottom + 8.0 }
+    let head: f32 = 26.0
+    let most: f32 = low - a.ui.top - 24.0
+    let tall: f32 = std.num.min(most, head + (if r.total > 0.0 { r.total } else { 300.0 }) + foot)
+    let y: f32 = low - tall + (1.0 - s.k) * (tall + 20.0) + std.num.max(0.0, r.pull)
+    let w: f32 = std.num.min(a.ui.w, 660.0)
+    let x: f32 = (a.ui.w - w) / 2.0
+    Canvas.corners(x, y, w, a.ui.h - y + 40.0, 28.0, 28.0, 0.0, 0.0, if l.dark { mix(l.bg, l.card, 0.75) } else { l.bg })
+    // Nothing of the page under it can be pressed through it.
+    a.ui.spot(key_n("sheet", s.key), TAP, x, y, w, a.ui.h - y)
+    a.ui.spot(s.key, SHEET, x, y, w, a.ui.h - y)
+    Canvas.rect(a.ui.w / 2.0 - 18.0, y + 10.0, 36.0, 4.0, 2.0, l.edge)
+    a.ui.x = x + 14.0
+    a.ui.wide = w - 28.0
+    a.ui.page = s.key
+    a.ui.from = y + head
+    a.ui.till = low - foot
+    a.ui.y = a.ui.roll(s.key, SHEET, x, y + head, w, tall - head - foot + 0.5)
+    a.ui.y0 = a.ui.y
+    draw_layer(mut a.ui, a.d, s)
+    a.ui.y += 12.0
+    let total: f32 = a.ui.y - a.ui.y0
+    a.ui.unroll(s.key, total)
+    a.ui.page = 0
+}
+
+/// A few words over everything, for a few seconds.
+fn App.draw_say(mut a: App) needs { Canvas } {
+    if a.say.is_empty() { return }
+    let l: Look = a.ui.look
+    let k: f32 = std.num.clamp(std.num.min(((a.ui.t - a.say_at) / 0.16).to_f32(), ((a.say_at + 4.6 - a.ui.t) / 0.2).to_f32()), 0.0, 1.0)
+    if k < 1.0 { a.ui.moving = true }
+    let w: f32 = std.num.min(a.ui.w - 28.0, 560.0)
+    let text: str = a.say.clone()
+    let b: u64 = a.ui.lay(key(text), text, w - 62.0, 14.0, MED, false)
+    let h: f32 = a.ui.blocks[b].h + 26.0
+    // Below the bar, so that going back stays possible.
+    let y: f32 = a.ui.top + (if a.state == IN && a.pages.len() > 1 { 64.0 } else { 8.0 }) - (1.0 - k) * 24.0
+    let x: f32 = (a.ui.w - w) / 2.0
+    a.ui.live = true
+    if a.ui.tap(key("say"), x, y, w, h) { a.say = "" }
+    let (back, ink) = if a.say_bad { (l.bad, l.on_bad) } else { (l.pick, l.on_pick) }
+    Canvas.group(x, y - 8.0, w, h + 20.0, k, 1.0)
+    Canvas.rect(x, y, w, h, 20.0, back)
+    Canvas.frame(x, y, w, h, 20.0, 1.0, faint(ink, 0.25))
+    Canvas.icon(if a.say_bad { I_CIRCLE_ALERT } else { I_CIRCLE_CHECK }, x + 15.0, y + h / 2.0 - 10.0, 20.0, ink)
+    a.ui.block(b, x + 47.0, y + 13.0, LEFT, if a.say_bad { l.ink } else { l.on_pick })
+    Canvas.unclip()
+}

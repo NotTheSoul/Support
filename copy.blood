@@ -1,0 +1,182 @@
+/// The words the dashboard uses for what the backend sends as short codes.
+namespace support
+
+/// `third_party_mod` as "third party mod".
+pub fn plain(s: str) -> str { s.replace("_", " ") }
+
+/// Digits in groups of three: 60000 becomes 60,000. Anything else stays as it is.
+pub fn grouped(s: str) -> str {
+    for i in 0..s.len() { if s.byte(i) < 48 || s.byte(i) > 57 { return s.clone() } }
+    let out: str = ""
+    for i in 0..s.len() {
+        if i > 0 && (s.len() - i) % 3 == 0 { out.push(",") }
+        out.push(s[i..i + 1])
+    }
+    out
+}
+
+/// With a capital first letter.
+pub fn capital(s: str) -> str {
+    if s.is_empty() { return "" }
+    let c: u8 = s.byte(0)
+    if c >= 97 && c <= 122 { "${letter_text((c - 32).to_u32())}${s[1..]}" } else { s.clone() }
+}
+pub fn small(s: str) -> str {
+    if s.is_empty() { return "" }
+    let c: u8 = s.byte(0)
+    if c >= 65 && c <= 90 { "${letter_text((c + 32).to_u32())}${s[1..]}" } else { s.clone() }
+}
+/// One of a thing, or several.
+pub fn count(n: i64, one: str, many: str) -> str { if n == 1 { "1 $one" } else { "$n $many" } }
+
+pub fn status_label(s: str) -> str { match s { "open" => "Open", "pending" => "Pending", "on_hold" => "On hold", "resolved" => "Resolved", "closed" => "Closed", _ => capital(plain(s)) } }
+
+pub const CATEGORIES: [str; 10] = ["crash", "bug", "performance", "how_to", "cosmetics_store", "account", "feature_request", "partnership", "appeal", "other"]
+pub fn category_label(s: str) -> str {
+    match s {
+        "" => "No category", "how_to" => "How to", "cosmetics_store" => "Cosmetics and store", "feature_request" => "Feature request",
+        _ => capital(plain(s)),
+    }
+}
+
+/// What staff can resolve with, in the dashboard's order.
+pub const RESOLUTIONS: [str; 12] = ["fixed", "answered", "user_error", "third_party_mod", "player_setup", "unsupported", "self_resolved", "bug_filed", "no_reply", "wont_fix", "not_support", "spam"]
+pub fn resolution_label(s: str) -> str { match s { "" => "None", "third_party_mod" => "Third-party mod", "wont_fix" => "Won't fix", _ => capital(plain(s)) } }
+pub fn resolution_hint(s: str) -> str {
+    match s {
+        "fixed" => "We fixed something, or the problem is gone.",
+        "answered" => "A how-to or policy question, answered.",
+        "user_error" => "Settings or use the player could fix. The product works as intended.",
+        "third_party_mod" => "A mod the player added caused it. Name the mod.",
+        "player_setup" => "Java, drivers, antivirus, OS, network or their Microsoft account.",
+        "unsupported" => "Mobile launchers, cracked launchers, cheat clients, other clients.",
+        "self_resolved" => "The player fixed it before we helped.",
+        "duplicate" => "Set by a merge.",
+        "known_issue" => "Set by an incident fix.",
+        "bug_filed" => "Our bug, linked to a filed GitHub issue.",
+        "no_reply" => "The player stopped answering.",
+        "wont_fix" => "Not something we'll change.",
+        "not_support" => "Business requests, suggestions and other non-support asks.",
+        "spam" => "Spam, trolling, empty or accidental tickets.",
+        _ => "",
+    }
+}
+
+pub fn channel_label(s: str) -> str { match s { "discord" => "Discord", "ingame" => "In game", "launcher" => "Launcher", "panel" => "Panel", _ => capital(plain(s)) } }
+pub fn channel_icon(s: str) -> u32 { match s { "discord" => I_DISCORD, "ingame" | "game" => I_GAMEPAD_2, "launcher" => I_ROCKET, _ => I_GLOBE } }
+
+pub const REQUESTS: [str; 7] = ["latest_log", "crash_report", "launcher_log", "hs_err", "spark_profile", "screenshot", "mod_list"]
+pub fn request_label(s: str) -> str { match s { "hs_err" => "hs_err log", _ => capital(plain(s)) } }
+
+pub fn mode_label(s: str) -> str { capital(s) }
+pub fn mode_hint(s: str) -> str {
+    match s {
+        "off" => "Frost doesn't touch these tickets.",
+        "shadow" => "Frost writes drafts as notes. Nothing reaches the player.",
+        "draft" => "Like shadow, and the feed shows Draft ready so someone checks it.",
+        "send" => "Frost replies to the player.",
+        _ => "",
+    }
+}
+
+pub fn handoff_label(s: str) -> str {
+    match s {
+        "asked_for_person" | "human" => "Asked for a person", "human_only" => "Human-only work", "data_loss" => "Data loss or account security",
+        "reopened_twice" => "Reopened twice", "repeat_tickets" => "Third ticket on the same thing this week", "cap" => "Per-ticket cap",
+        "budget" => "Hit the token budget", "agent_error" => "Agent error", "agent_timeout" => "Agent didn't answer in time",
+        "agent_paused" => "Paused or out of budget", "pacing" => "Close to today's Frost budget", "pool_exhausted" => "No Frost credit left",
+        "hourly_cap" => "Hourly turn cap", "guardrail" => "Guardrail hold", "screened" => "Screened", "not_sure" => "Not sure",
+        "two_fixes_failed" => "Two fixes didn't work", "upset" => "Player is upset with support", "not_this_incident" => "Not this incident",
+        "agent_off" => "Agent off for this category", "self_harm" => "Self-harm or threats", _ => capital(plain(s)),
+    }
+}
+
+pub fn alert_label(s: str) -> str {
+    match s {
+        "bot_service_disconnected" => "The support bot service is disconnected", "bot_gateway_disconnected" => "A support bot is disconnected",
+        "agent_cap_paused" => "Frost paused", "agent_kill_switch" => "The kill switch is on", "agent_watchdog" => "Frost missed a reply",
+        "agent_circuit_breaker" => "The circuit breaker turned Frost off", "agent_auto_downgrade" => "A category dropped to draft",
+        "agent_pacing_step" => "Daily pacing stepped up", "agent_key_switch" => "The key pool moved to the next organization",
+        "key_pool_overflow" => "The key pool reached the overflow organization", "agent_pool_exhausted" => "The key pool is empty",
+        "incident_overflow_reconfirm" => "Incident overflow needs re-confirming", "release_checks_failing" => "Release checks are failing",
+        "incident_candidate" => "Possible incident", "kb_gap" => "Frost couldn't find an answer in the KB",
+        "delivery_failed" => "A Discord reply couldn't be delivered", "not_me_unlink" => "A player pressed Not me and unlinked Discord",
+        "fixed_version_unanswered" => "Fixed in which version? has waited 14 days", "audit_runs_failing" => "The daily audit failed twice in a row",
+        "github_failing" => "GitHub filing failed three times in a row", "escalation_unreachable" => "No maintainer can be notified about an escalation",
+        "escalation_overdue" => "An escalation has waited 72 h", "incident_fix_unreached" => "An incident fix hasn't reached some players after 14 days",
+        "github_app_suspended" => "The GitHub app was suspended", "safety_threat" => "A player may be in danger", "admin_alert" => "Admin alert",
+        _ => capital(plain(s)),
+    }
+}
+
+pub const NOTIFY: [str; 12] = ["new_ticket", "owner_reply", "assigned", "mention", "escalation", "release_warning", "overdue", "delivery_failed", "alert", "test_build_result", "issue_alert", "admin_alert"]
+pub fn notify_label(s: str) -> str {
+    match s {
+        "new_ticket" => "New tickets", "owner_reply" => "Replies on my tickets", "assigned" => "Assigned to me", "mention" => "Mentions",
+        "escalation" => "Escalations", "release_warning" => "Release warnings", "overdue" => "Overdue", "delivery_failed" => "Couldn't deliver",
+        "alert" => "Alerts", "test_build_result" => "Test build answers", "issue_alert" => "Issue alerts", "admin_alert" => "Admin alerts",
+        _ => capital(plain(s)),
+    }
+}
+
+pub const LANGUAGES: [str; 8] = ["en", "de", "es", "fr", "pl", "pt", "tr", "ru"]
+pub fn language_label(s: str) -> str {
+    match s { "" => "Unknown", "en" => "English", "de" => "German", "es" => "Spanish", "fr" => "French", "pl" => "Polish", "pt" => "Portuguese", "tr" => "Turkish", "ru" => "Russian", _ => s.clone() }
+}
+
+pub fn priority_label(n: i64) -> str { if n > 0 { "High" } else { "Normal" } }
+
+/// What went wrong with a request, from its status, the backend's code and its message.
+pub fn trouble(status: i64, code: str, message: str) -> str {
+    if status == 0 { return "No connection. Check your internet and try again." }
+    if code == "discord_error" && status == 502 { return if message.is_empty() { "Discord refused it." } else { "Discord refused it: $message" } }
+    if code == "bad_panel" || code == "bad_channel" || code == "personal_data" { return if message.is_empty() { "That can't be saved as it is." } else { message.clone() } }
+    let known: str = match code {
+        "closed" => "This ticket is closed.",
+        "too_long" => "That's over 4,000 characters. Shorten it or split it into two messages.",
+        "no_issue" => "Bug filed needs a filed GitHub issue linked to this ticket first. A draft doesn't count.",
+        "invalid_language" => "That isn't a language code. Use one like en, de or pt-BR.",
+        "not_ready" => "This file is still being copied from Discord. Try again in a moment.",
+        "gone" => "This file is no longer on Discord.",
+        "bot_offline" => "Discord is unreachable right now. Try again in a minute.",
+        "already_linked" => "This player's Discord is already linked to a Minecraft account.",
+        "no_discord" => "This contact has no Discord account, so there's nowhere to send the button.",
+        "issue_filing" => "An issue for this ticket is being filed right now. Try again once it's done.",
+        "unavailable" => "The player's account changed while this was saving. Try again.",
+        "different_contact" => "Only tickets from the same player can be merged.",
+        "draft_stale" => "This draft can't be sent anymore. Something newer replaced it, or Frost no longer has the ticket.",
+        "released" => "The fix version can't change, because its release already went out.",
+        "open_tickets" => "Every ticket in this incident has to be resolved or detached before it can close.",
+        "exists" => "This reply is already a training example.",
+        "repo_not_allowed" => "That repo isn't on the support allowlist. Add it in Support settings, or set it as a project's repo.",
+        "github_not_configured" => "The GitHub app isn't set up yet, so issues can't be filed.",
+        "github_unavailable" => "GitHub didn't take the issue, so it was saved as a draft.",
+        "filed_not_recorded" => "The issue is on GitHub, but the ticket couldn't be updated. Resolve it by hand.",
+        "issue_gone" => "This issue was deleted or moved out of Polyfrost, so tickets can't link to it.",
+        "shared_host" => "Anyone can post on this site, or it's a link shortener, so it can't be always allowed.",
+        "not_owner" => "Someone else owns this ticket.",
+        "agent_owner" => "Frost owns this ticket. Take it over or whisper instead.",
+        "wrong_kind" => "This item is answered from the issue, not with Done.",
+        "done" => "Someone already marked this done.",
+        "agent_paused" => "The agent is paused right now.",
+        "turn_stale" => "Frost's turn ended before this went through.",
+        "too_big" => "That image is over 8 MB.",
+        "wrong_type" => "That file isn't a PNG, JPEG, GIF or WebP image.",
+        "too_many_images" => "A message can have up to 4 images.",
+        "image_missing" => "An image expired before it was sent. Add it again.",
+        _ => "",
+    }
+    if !known.is_empty() { return move known }
+    if (status == 404 || status == 405) && code.is_empty() { return "The backend doesn't have this yet." }
+    if !message.is_empty() { return message.clone() }
+    if status == 403 { "You don't have permission to do that." } else if status == 401 { "Your session ended. Sign in again." }
+    else if status == 429 { "Too many requests. Try again in a moment." } else if status >= 500 { "The server had a problem. Try again." } else { "That didn't work ($status)." }
+}
+
+test "words" {
+    assert status_label("on_hold") == "On hold"
+    assert category_label("cosmetics_store") == "Cosmetics and store"
+    assert category_label("new_thing") == "New thing"
+    assert trouble(409, "not_owner", "x") == "Someone else owns this ticket."
+    assert trouble(404, "", "") == "The backend doesn't have this yet."
+}

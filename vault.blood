@@ -1,0 +1,82 @@
+/// What is kept between launches. The session is locked with a key that never leaves the phone's
+/// security chip; everything else is plain preferences.
+namespace support
+
+pub fn stored(env: u64, prefs: u64, key: str) -> str needs { All, std.Unsafe } {
+    j_str(env, j_get(env, prefs, c"getString", c"(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", [j_text(env, key), j_text(env, "")]))
+}
+
+pub fn store(env: u64, prefs: u64, key: str, value: str) needs { All, std.Unsafe } {
+    let e: u64 = j_get(env, prefs, c"edit", c"()Landroid/content/SharedPreferences$$Editor;", [0])
+    if value.is_empty() { let _ = j_get(env, e, c"remove", c"(Ljava/lang/String;)Landroid/content/SharedPreferences$$Editor;", [j_text(env, key)]) }
+    else { let _ = j_get(env, e, c"putString", c"(Ljava/lang/String;Ljava/lang/String;)Landroid/content/SharedPreferences$$Editor;", [j_text(env, key), j_text(env, value)]) }
+    j_do(env, e, c"apply", c"()V", [0])
+}
+
+priv fn vault_key(env: u64) -> u64 needs { All, std.Unsafe } {
+    let ks: u64 = j_of(env, c"java/security/KeyStore", c"getInstance", c"(Ljava/lang/String;)Ljava/security/KeyStore;", [j_text(env, "AndroidKeyStore")])
+    j_do(env, ks, c"load", c"(Ljava/security/KeyStore$$LoadStoreParameter;)V", [0])
+    let k: u64 = j_get(env, ks, c"getKey", c"(Ljava/lang/String;[C)Ljava/security/Key;", [j_text(env, "session"), 0])
+    if j_threw(env) || k != 0 { return k }
+    let g: u64 = j_of(env, c"javax/crypto/KeyGenerator", c"getInstance", c"(Ljava/lang/String;Ljava/lang/String;)Ljavax/crypto/KeyGenerator;", [j_text(env, "AES"), j_text(env, "AndroidKeyStore")])
+    // 3: to lock and to open.
+    let b: u64 = j_make(env, c"android/security/keystore/KeyGenParameterSpec$$Builder", c"(Ljava/lang/String;I)V", [j_text(env, "session"), 3])
+    let many: std.ffi.CStr = c"([Ljava/lang/String;)Landroid/security/keystore/KeyGenParameterSpec$$Builder;"
+    let _ = j_get(env, b, c"setBlockModes", many, [j_texts(env, ["GCM"])])
+    let _ = j_get(env, b, c"setEncryptionPaddings", many, [j_texts(env, ["NoPadding"])])
+    let _ = j_get(env, b, c"setKeySize", c"(I)Landroid/security/keystore/KeyGenParameterSpec$$Builder;", [ji(256)])
+    j_do(env, g, c"init", c"(Ljava/security/spec/AlgorithmParameterSpec;)V", [j_get(env, b, c"build", c"()Landroid/security/keystore/KeyGenParameterSpec;", [0])])
+    j_get(env, g, c"generateKey", c"()Ljavax/crypto/SecretKey;", [0])
+}
+
+priv fn cipher(env: u64) -> u64 needs { All, std.Unsafe } {
+    j_of(env, c"javax/crypto/Cipher", c"getInstance", c"(Ljava/lang/String;)Ljavax/crypto/Cipher;", [j_text(env, "AES/GCM/NoPadding")])
+}
+
+/// `s` locked, as hex: twelve bytes that are new each time, then the locked text.
+pub fn vault_lock(env: u64, s: str) -> str needs { All, std.Unsafe } {
+    let key: u64 = vault_key(env)
+    if j_threw(env) || key == 0 { return "" }
+    let c: u64 = cipher(env)
+    j_do(env, c, c"init", c"(ILjava/security/Key;)V", [1, key])
+    if j_threw(env) { return "" }
+    let iv: Vec<u8> = j_all(env, j_get(env, c, c"getIV", c"()[B", [0]))
+    let out: Vec<u8> = j_all(env, j_get(env, c, c"doFinal", c"([B)[B", [j_bytes(env, std.bytes.of_str(s))]))
+    if j_threw(env) || iv.len() != 12 { return "" }
+    iv.append_copy(out)
+    hex(iv)
+}
+
+/// Nothing when it can't be opened: another phone's backup, or a key that is gone. Then you sign in.
+pub fn vault_open(env: u64, s: str) -> str needs { All, std.Unsafe } {
+    let b: Vec<u8> = unhex(s)
+    if b.len() < 29 { return "" }
+    let key: u64 = vault_key(env)
+    if j_threw(env) || key == 0 { return "" }
+    let c: u64 = cipher(env)
+    let spec: u64 = j_make(env, c"javax/crypto/spec/GCMParameterSpec", c"(I[B)V", [ji(128), j_bytes(env, b[0..12])])
+    j_do(env, c, c"init", c"(ILjava/security/Key;Ljava/security/spec/AlgorithmParameterSpec;)V", [2, key, spec])
+    if j_threw(env) { return "" }
+    let out: u64 = j_get(env, c, c"doFinal", c"([B)[B", [j_bytes(env, b[12..])])
+    if j_threw(env) { return "" }
+    std.text.from_utf8_lossy(j_all(env, out))
+}
+
+pub fn hex(b: [u8]) -> str {
+    let out: Vec<u8> = Vec.with_capacity(b.len() * 2)
+    let d: Vec<u8> = std.bytes.of_str("0123456789abcdef")
+    for x in b { out.push(d[(x >> 4).to_u64()]); out.push(d[(x & 15).to_u64()]) }
+    out.to_str() ?? ""
+}
+pub fn unhex(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if s.len() % 2 != 0 { return out }
+    for i in 0..s.len() / 2 {
+        let a: u8 = nibble(s.byte(i * 2))
+        let b: u8 = nibble(s.byte(i * 2 + 1))
+        if a > 15 || b > 15 { return [] }
+        out.push(a << 4 | b)
+    }
+    out
+}
+pub fn nibble(c: u8) -> u8 { if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else if c >= 65 && c <= 70 { c - 55 } else { 255 } }

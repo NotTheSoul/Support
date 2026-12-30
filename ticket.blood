@@ -1,0 +1,525 @@
+/// One ticket: its conversation. The box to answer in is in `say.blood`.
+namespace support
+
+pub const SAID: u8 = 0
+pub const DID: u8 = 1
+
+/// A line of a conversation: message or event `i` of the ticket, and what was worked out about it.
+pub struct Line { kind: u8, at: f64, order: i64, i: u64, k: u64, icon: u32, tone: u8, text: str, was: str, screened: bool, held: str, failed: bool, solved: str, welcome: bool }
+pub struct Talk { ticket: str, rev: u64, lines: Vec<Line> }
+
+priv fn line_of(kind: u8, at: f64, order: i64, i: u64) -> Line { Line { kind, at, order, i, k: 0, icon: I_INFO, tone: PLAIN, text: "", was: "", screened: false, held: "", failed: false, solved: "", welcome: false } }
+
+/// What a ticket says in the lists, for as long as the ticket itself is on its way.
+pub fn Data.summary(d: Data, id: str) -> view J {
+    for x in 0..d.docs.len() {
+        if !d.docs[x].path.starts_with("/tickets") && d.docs[x].path != "/feed" { continue }
+        let list: bool = d.docs[x].v.kind == LIST
+        let i: u64 = 0
+        while !list && i < d.docs[x].v.keys.len() && d.docs[x].v.keys[i] != "items" { i += 1 }
+        if !list && i >= d.docs[x].v.kids.len() { continue }
+        let n: u64 = if list { d.docs[x].v.kids.len() } else { d.docs[x].v.kids[i].kids.len() }
+        for y in 0..n {
+            let r: view J = if list { d.docs[x].v.kids[y] } else { d.docs[x].v.kids[i].kids[y] }
+            if r.s("id") == id { return if list { d.docs[x].v.kids[y] } else { d.docs[x].v.kids[i].kids[y] } }
+        }
+    }
+    d.none
+}
+pub fn Data.ticket(d: Data, id: str) -> view J { let p: str = ticket_path(id, ""); if d.has(p) { d.doc(p) } else { d.summary(id) } }
+
+/// Messages and events in one order, with events that belong to a message folded into it.
+pub fn talk_of(d: Data, t: J, now: f64) -> Vec<Line> needs { Canvas } {
+    let out: Vec<Line> = []
+    let ms: view Vec<J> = t.l("messages")
+    let es: view Vec<J> = t.l("events")
+    // The welcome is the first message, when the system wrote it.
+    let first: i64 = 0
+    let start: f64 = 9.0e18
+    let welcome: i64 = 0
+    for m in ms { let n: i64 = m.n("id"); if first == 0 || n < first { first = n; welcome = if m.s("author_kind") == "system" && !m.b("internal") { n } else { 0 } }; start = std.num.min(start, iso(m.o("created_at"))) }
+    let split_at: f64 = 0.0
+    let split: str = ""
+    for e in es { if e.s("kind") == "merge" && e.s("data.action") == "split_from" { split_at = iso(e.o("created_at")); split = "#${e.n("data.number")}" } }
+    let at_of: Map<i64, u64> = Map.new<i64, u64>()
+    for i in 0..ms.len() {
+        let m: view J = ms[i]
+        let n: i64 = m.n("id")
+        let c: view str = m.s("content")
+        let system: bool = m.s("author_kind") == "system"
+        let at: f64 = iso(m.o("created_at"))
+        // Written to the player. The event already tells staff.
+        if system && !m.b("internal") && (c == "You reopened this ticket" || c == "You marked this as solved") { continue }
+        if system && !m.b("internal") && n != welcome && !split.is_empty() && c.contains(split) && std.f64.abs(at - split_at) < 60.0 { continue }
+        if m.has("merged_into_id") { continue }
+        let l: Line = line_of(SAID, if n == welcome { start } else { at }, if n == welcome { -3 } else { 0 }, i)
+        l.welcome = n == welcome
+        l.k = key(c)
+        at_of.insert(n, out.len())
+        out.push(move l)
+    }
+    for i in 0..es.len() {
+        let e: view J = es[i]
+        let kind: str = e.o("kind")
+        if kind == "escalate" && t.s("view") == "maintainer" { continue }
+        if kind == "rule" && e.b("data.resolved") { if at_of.get_view(e.n("data.reply_id")) is .Some(x) { out[x].solved = e.o("data.resolved_as") } }
+        if at_of.get_view(e.n("data.message_id")) is .Some(x) {
+            match kind {
+                "edit" => out[x].was = e.o("data.previous"),
+                "discord_update_failed" => { out[x].failed = true; continue },
+                "screen" => { if e.s("data.action") != "cleared" && e.s("data.action") != "clear" { out[x].screened = true; continue } },
+                "held_reply" => { out[x].held = if e.s("data.reason").is_empty() { "a reply check" } else { e.o("data.reason") }; continue },
+                _ => {},
+            }
+        }
+        let .Some(w) = tell_event(d, t, e, now) else { continue }
+        let early: bool = kind == "merge" && e.s("data.action") == "split_from" && welcome != 0
+        let l: Line = line_of(DID, if early { start } else { iso(e.o("created_at")) }, if early { -2 } else if kind == "status" && e.s("data.reason") == "created" { -1 } else { 1 }, i)
+        l.icon = w.icon
+        l.tone = w.tone
+        l.text = w.text.clone()
+        l.k = key(l.text)
+        out.push(move l)
+    }
+    out.sort_by() { (a: Line, b: Line) -> std.Ordering => if a.at < b.at { .Less } else if a.at > b.at { .Greater } else if a.order < b.order { .Less } else if a.order > b.order { .Greater } else if a.i < b.i { .Less } else if a.i > b.i { .Greater } else { .Equal } }
+    out
+}
+
+pub fn page_ticket(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    let l: Look = u.look
+    let id: str = p.id.clone()
+    let path: str = ticket_path(id, "")
+    u.need(path, 40.0)
+    u.need("/projects", 600.0)
+    let full: bool = d.has(path)
+    let t: view J = d.ticket(id)
+    // The bar: number, state and owner, and the subject below.
+    let y: f32 = u.top
+    if u.knob(key("back"), I_ARROW_LEFT, 32.0, y + 30.0, 20.0, 22.0, 0, l.ink) { u.acts.push(.Back) }
+    let n: str = if t.n("number") > 0 { "#${t.n("number")}" } else { "Ticket" }
+    let x: f32 = 62.0 + u.line(n, 62.0, y + 20.0, 140.0, 19.0, BOLD, l.ink) + 9.0
+    if t.n("number") > 0 {
+        x += u.badge(status_label(t.o("status")), x, y + 20.0, status_tone(t.o("status")), .None) + 5.0
+        let (own, tone) = owner_word(d, t)
+        if x + u.width(own, 11.0, SEMI) + 16.0 < u.w - 98.0 { let _ = u.badge(own, x, y + 20.0, tone, .None) }
+        let _ = u.line(title_of(t), 62.0, y + 43.0, u.w - 62.0 - 100.0, 13.0, REG, l.dim)
+    }
+    if full {
+        if u.knob(key("t.info"), I_INFO, u.w - 76.0, y + 30.0, 20.0, 21.0, 0, l.ink) { u.go("details", id) }
+        if u.knob(key("t.more"), I_ELLIPSIS_VERTICAL, u.w - 32.0, y + 30.0, 20.0, 21.0, 0, l.ink) { u.sheet("actions", id) }
+    }
+    u.from = y + 60.0
+    let low: f32 = u.till
+    let picking: bool = u.on("split:$id")
+    let tall: f32 = if !full { 0.0 } else if picking { 76.0 } else { u.say_height(d, t, id) }
+    u.till = low - tall
+    if !full {
+        u.column()
+        if d.bad(path).is_empty() { u.talk_ghosts() } else { u.y = u.from + 10.0; u.failed(d, path) }
+        return
+    }
+    let rev: u64 = 0
+    for q in ["", "/projects", "/staff"] { if d.find(if q.is_empty() { path.clone() } else { q.clone() }) is .Some(i) { rev = rev * 4096 + d.docs[i].rev } }
+    if u.talk.ticket != id || u.talk.rev != rev { u.talk = Talk { ticket: id.clone(), rev, lines: talk_of(d, t, u.now) } }
+
+    u.begin(p.key)
+    let lines: Vec<Line> = std.mem.take(mut u.talk.lines)
+    let from: u64 = 0
+    let all: str = "all:$id"
+    if lines.len() > 70 && !u.on(all) {
+        from = lines.len() - 60
+        u.gap(6.0)
+        if u.button(key("t.all"), "Earlier messages", .Some(I_CHEVRON_UP), u.x + u.wide / 2.0 - 95.0, u.y, 190.0, 38.0, GREY, false) { u.set(all, "1"); let r: u64 = u.roll_of(p.key); u.rolls[r].stick = false }
+        u.gap(44.0)
+    }
+    u.gap(6.0)
+    let day: i64 = 0
+    let i: u64 = from
+    while i < lines.len() {
+        let when: Date = local(lines[i].at)
+        if when.days != day {
+            day = when.days
+            u.gap(10.0)
+            if u.sees(u.y, 18.0) { u.mid(day_word(lines[i].at, u.now), u.x + u.wide / 2.0, u.y + 9.0, 11.5, SEMI, MID, l.dim) }
+            u.gap(22.0)
+        }
+        if lines[i].kind == SAID { u.message(d, t, lines[i], picking, id); i += 1; continue }
+        let j: u64 = i
+        while j < lines.len() && lines[j].kind == DID { j += 1 }
+        if j - i > 1 {
+            let name: str = "ev:$id:${t.l("events")[lines[i].i].n("id")}"
+            let open: bool = u.on(name)
+            let y0: f32 = u.y
+            if u.sees(y0, 32.0) {
+                let s: str = "${j - i} changes · ${hours(local(lines[j - 1].at))}"
+                let w: f32 = u.width(s, 12.5, REG)
+                let cx: f32 = u.x + u.wide / 2.0
+                if u.tap(key(name), cx - w / 2.0 - 40.0, y0 - 4.0, w + 80.0, 40.0) { u.flip(name) }
+                let warm: bool = false
+                for q in i..j { if lines[q].tone == NOTE { warm = true } }
+                Canvas.icon(if open { I_CHEVRON_UP } else { I_CHEVRON_DOWN }, cx - w / 2.0 - 13.0, y0 + 8.0, 16.0, if warm { l.on_note } else { l.dim })
+                u.mid(s, cx + 9.0, y0 + 16.0, 12.5, REG, MID, if warm { l.on_note } else { l.dim })
+            }
+            u.gap(32.0)
+            if open { for q in i..j { u.event_line(lines[q]) } }
+        } else { u.event_line(lines[i]) }
+        i = j
+    }
+    if lines.is_empty() { u.nothing(I_MESSAGE_SQUARE, "Nothing here yet", "The first message shows up by itself.", INFO) }
+    u.talk.lines = move lines
+    for a in t.l("link_approvals") { if a.s("status") == "open" { u.approval_card(d, t, a) } }
+    for s in d.sending { if s.ticket == id { u.on_its_way(s, t) } }
+    if t.b("agent_typing") { u.frost_turn(d, t, id) }
+    if t.b("can_manage") && !solved(t) && !picking { u.suggested(d, t, id) }
+    u.end()
+    if picking { u.split_panel(t, id, low) } else { u.say_panel(d, t, id, low) }
+}
+
+/// Grey bubbles while a conversation loads.
+priv fn Ui.talk_ghosts(mut u: Ui) needs { Canvas } {
+    let wave: f32 = std.f32.sin((u.t * 3.4 - std.f64.floor(u.t * 3.4 / 6.2831853) * 6.2831853).to_f32()) * 0.5 + 0.5
+    let y: f32 = u.from + 16.0
+    let hs: [f32; 5] = [64.0, 92.0, 64.0, 130.0, 76.0]
+    let ws: [f32; 5] = [0.62, 0.8, 0.45, 0.84, 0.7]
+    for i in 0..5u64 {
+        let w: f32 = u.wide * ws[i]
+        let ours: bool = i % 2 == 1
+        let x: f32 = if ours { u.x + u.wide - w } else { u.x }
+        Canvas.corners(x, y, w, hs[i], 20.0, 20.0, if ours { 5.0 } else { 20.0 }, if ours { 20.0 } else { 5.0 }, faint(if ours { u.look.mine } else { u.look.theirs }, 0.45 + 0.35 * wave))
+        y += hs[i] + 12.0
+    }
+    u.moving = true
+}
+
+priv fn Ui.event_line(mut u: Ui, e: Line) needs { Canvas } {
+    let l: Look = u.look
+    let b: u64 = u.lay(e.k, e.text, u.wide - 90.0, 12.5, REG, false)
+    let (w, h) = (u.blocks[b].w, u.blocks[b].h)
+    let y: f32 = u.y
+    u.y += h + 13.0
+    if !u.sees(y, h) { return }
+    let ink: u32 = if e.tone == PLAIN { l.dim } else { l.fore(e.tone) }
+    let cx: f32 = u.x + u.wide / 2.0
+    let time: str = hours(local(e.at))
+    let one: bool = h < 20.0 * l.font
+    let tw: f32 = if one { u.width(" · $time", 12.5, REG) } else { 0.0 }
+    let left: f32 = cx - (w + tw + 23.0) / 2.0
+    Canvas.icon(e.icon, left, y + 9.0 * l.font - 7.5, 15.0, ink)
+    u.block(b, left + 23.0, y, LEFT, ink)
+    if one { u.mid(" · $time", left + 23.0 + w, y + 8.4 * l.font, 12.5, REG, LEFT, l.dim) }
+}
+
+/// One of a ticket's files by its number.
+pub fn file_of(t: J, id: str) -> view J { for f in t.l("attachments") { if f.s("id") == id { return f } }; t }
+pub fn is_image(f: J) -> bool {
+    let n: str = f.s("file_name").lower()
+    f.s("kind") == "screenshot" || f.s("content_type").starts_with("image/") || n.ends_with(".png") || n.ends_with(".jpg") || n.ends_with(".jpeg") || n.ends_with(".webp") || n.ends_with(".gif")
+}
+pub fn is_text(f: J) -> bool {
+    if is_image(f) { return false }
+    if f.s("kind") == "log" || f.s("kind") == "crash_report" || f.s("content_type").starts_with("text/") || f.s("content_type") == "application/json" { return true }
+    let n: str = f.s("file_name").lower()
+    for e in [".log", ".txt", ".json", ".json5", ".toml", ".yml", ".yaml", ".cfg", ".conf", ".properties", ".ini", ".csv", ".md", ".xml"] { if n.ends_with(e) { return true } }
+    false
+}
+pub fn file_path(id: str) -> str { "/attachments/$id/content" }
+
+/// A picture by address: the phone's number for it, its size, and whether it can't be had.
+pub fn Ui.photo(mut u: Ui, d: Data, url: str) -> (u64, f32, f32, bool) {
+    u.wants.push(url.clone())
+    for p in d.photos { if p.url == url { return (p.ref, p.w, p.h, p.bad) } }
+    (0, 0.0, 0.0, false)
+}
+
+priv fn Ui.message(mut u: Ui, d: Data, t: J, e: Line, picking: bool, id: str) needs { Canvas } {
+    let l: Look = u.look
+    let m: view J = t.l("messages")[e.i]
+    let kind: str = m.o("author_kind")
+    let k: f32 = l.font
+    let n: i64 = m.n("id")
+    let gone: bool = m.has("deleted_at")
+    let inside: bool = m.b("internal") || m.b("to_agent")
+    let state: str = m.o("draft_state")
+    if kind == "system" && inside { u.quiet_line(m.o("content"), e); return }
+    let draft: bool = e.held.is_empty() && (state == "pending" || state == "superseded" || state == "sent" && inside)
+    let contact: bool = kind == "contact"
+    let note: bool = inside && !contact
+    let auto: bool = kind == "auto" || kind == "system"
+    let agent: bool = kind == "agent"
+    let ours: bool = !contact
+
+    let name: str = if contact { player(t) } else if !m.s("author_name").is_empty() { m.o("author_name") } else if agent { frost(t) } else if e.welcome { "Welcome" } else if auto { "Automatic reply" } else { "Staff" }
+    if m.b("as_helper") { name.push(" · helper") }
+    let mark: Option<u32> = if draft { .Some(I_SPARKLES) } else if agent { .Some(I_BOT) } else if m.b("to_agent") { .Some(I_BOT) } else if note { .Some(I_LOCK) } else if auto { .Some(I_SPARKLES) } else { .None }
+    let title: str = if draft { "Draft by $name" } else if m.b("to_agent") { "$name to ${frost(t)}" } else if note { "$name · note" } else { move name }
+
+    // What there is to say about the message, below it.
+    let foot: Vec<str> = []
+    if draft { foot.push(match state { "superseded" => "Replaced by a newer draft", "sent" => "Sent", _ => if gone { "Discarded" } else if m.s("delivery") == "held" { "Waiting for link approval" } else { "Nothing reached the player yet" } }) }
+    else {
+        if !e.held.is_empty() { foot.push("Held, not sent: ${e.held}") }
+        else if m.s("delivery") == "held" { foot.push("Held for link approval") }
+        if m.s("delivery") == "dropped" { foot.push("Dropped, never sent") }
+        if gone { foot.push(if contact { "Deleted by the player" } else { "Deleted" }) }
+        if m.b("to_agent") { foot.push("Staff only") } else if note { foot.push("Only staff see this") }
+    }
+    if m.has("edited_at") && !gone { foot.push("Edited") }
+    if m.has("flagged") { foot.push("Flagged") }
+    if e.screened { foot.push("Screened, ${frost(t)} never saw it") }
+    if e.failed { foot.push("Couldn't update on Discord") }
+    if m.has("queued_at") { foot.push("Queued ${std.num.max(1, ((iso(m.o("created_at")) - iso(m.o("queued_at"))) / 60.0).to_i64())} m by the rate limit") }
+    if !e.solved.is_empty() { foot.push("Resolved the ticket as ${resolution_label(e.solved)}") }
+    if m.b("awaiting_choice") { foot.push("Waiting for the player to pick Same problem or Something new") }
+    let files: view Vec<J> = m.l("attachment_ids")
+    let text: str = m.o("content")
+    if text.trim().is_empty() && files.is_empty() { text = "Empty message, no file on the ticket" }
+    let small_print: str = ""
+    for f in foot { if !small_print.is_empty() { small_print.push(" · ") }; small_print.push(f) }
+
+    let shift: f32 = if picking && !note && !draft { 34.0 } else { 0.0 }
+    let room: f32 = u.wide - shift
+    let most: f32 = if note { room } else { room * 0.87 }
+    let time: str = hours(local(e.at))
+    let y: f32 = u.y
+    if !text.trim().is_empty() {
+        let b: u64 = u.lay(e.k, text, most - 30.0, 15.0, REG, true)
+        let f: u64 = if small_print.is_empty() { 0 } else { u.lay(key(small_print), small_print, most - 30.0, 11.5, MED, false) }
+        let head: f32 = u.width(title, 13.5, BOLD) + (if mark.is_some() { 21.0 } else { 0.0 }) + 16.0 + u.width(time, 12.0, REG)
+        let fw: f32 = if small_print.is_empty() { 0.0 } else { u.blocks[f].w }
+        let fh: f32 = if small_print.is_empty() { 0.0 } else { u.blocks[f].h + 5.0 }
+        let w: f32 = if note { room } else { std.num.min(most, std.num.max(std.num.max(u.blocks[b].w, fw), head) + 30.0) }
+        let words: str = if draft && state == "pending" && !gone { draft_words(d, m) } else { "" }
+        let act: bool = draft && state == "pending" && !gone && t.b("can_manage") && t.s("ownership") == "agent"
+        let g: u64 = if words.is_empty() { 0 } else { u.lay(key(words), words, most - 30.0, 12.5, SEMI, false) }
+        let gh: f32 = if words.is_empty() { 0.0 } else { u.blocks[g].h + 7.0 }
+        let h: f32 = 12.0 + 21.0 * k + u.blocks[b].h + gh + fh + 11.0 + (if act { 50.0 } else { 0.0 })
+        u.y += h + 9.0
+        if u.sees(y, h) {
+            let x: f32 = if note { u.x + shift } else if ours { u.x + u.wide - w } else { u.x + shift }
+            let me: u64 = key_n("msg:$id", n.to_u64())
+            if !picking { if u.tap_hold(me, x, y, w, h) == 2 { u.sheet("message", "$id/$n") } }
+            let back: u32 = if m.b("to_agent") || draft { l.frost } else if note { l.note } else if contact { l.theirs } else if auto { l.card } else { l.mine }
+            let bl: f32 = if contact { 5.0 } else { 20.0 }
+            let br: f32 = if ours && !note { 5.0 } else { 20.0 }
+            Canvas.corners(x, y, w, h, 20.0, 20.0, br, bl, back)
+            if m.s("delivery") == "held" || !e.held.is_empty() { Canvas.frame(x, y, w, h, 20.0, 1.2, faint(l.on_note, 0.6)) }
+            let gl: f32 = u.glow(me)
+            if gl > 0.01 { Canvas.corners(x, y, w, h, 20.0, 20.0, br, bl, faint(l.ink, 0.07 * gl)) }
+            let ink: u32 = if m.b("to_agent") || draft { l.on_frost } else if note { l.on_note } else if auto { l.dim } else { l.main }
+            let hy: f32 = y + 12.0 + 8.0 * k
+            let tx: f32 = x + 15.0
+            if mark is .Some(c) { Canvas.icon(c, tx, hy - 8.0, 16.0, ink); tx += 21.0 }
+            let _ = u.line(title, tx, hy, w - 30.0 - u.width(time, 12.0, REG) - 10.0, 13.5, BOLD, ink)
+            u.mid(time, x + w - 15.0, hy, 12.0, REG, RIGHT, l.dim)
+            u.block(b, x + 15.0, y + 12.0 + 21.0 * k, LEFT, if gone || m.s("delivery") == "dropped" || !e.held.is_empty() { l.dim } else if auto { faint(l.ink, 0.78) } else { l.ink })
+            let fy: f32 = y + 12.0 + 21.0 * k + u.blocks[b].h
+            if !words.is_empty() { u.block(g, x + 15.0, fy + 7.0, LEFT, l.on_frost) }
+            if !small_print.is_empty() { u.block(f, x + 15.0, fy + gh + 5.0, LEFT, if note || draft { ink } else { l.dim }) }
+            if act {
+                let bw: f32 = (w - 46.0) / 3.0
+                let by: f32 = y + h - 49.0
+                let waiting: bool = m.s("delivery") == "held"
+                if u.button(key("dr.send"), "Send draft", .None, x + 15.0, by, bw * 1.25, 38.0, if waiting || t.b("agent_typing") { OFF } else { FILLED }, d.sent("draft:$id")) { u.change(id, "draft", "POST", "/drafts/$n/send", "", "Draft sent to the player", "") }
+                if u.button(key("dr.edit"), "Edit", .None, x + 23.0 + bw * 1.25, by, bw * 0.85, 38.0, GREY, false) { u.acts.push(.Do { what: "edit draft", id: "$id/$n" }) }
+                if u.button(key("dr.drop"), "Discard", .None, x + 31.0 + bw * 2.1, by, bw * 0.9, 38.0, GREY, d.sent("drop:$id")) { u.change(id, "drop", "DELETE", "/messages/$n", "", "Draft discarded", "") }
+            }
+        }
+    }
+    for f in files { u.file_card(d, t, f.text, ours && !note, shift) }
+    if picking && !note && !draft {
+        let on: bool = u.on("pick:$id:$n")
+        let cy: f32 = y + std.num.min(26.0, (u.y - y) / 2.0)
+        if u.tap(key_n("pick", n.to_u64()), u.x, y, u.wide, u.y - y) { u.flip("pick:$id:$n") }
+        Canvas.rect(u.x, cy - 11.0, 22.0, 22.0, 11.0, if on { l.main } else { l.high })
+        if on { Canvas.icon(I_CHECK, u.x + 4.0, cy - 7.0, 14.0, l.on_main) }
+    }
+}
+
+priv fn Ui.quiet_line(mut u: Ui, s: str, e: Line) needs { Canvas } { let x: Line = line_of(DID, e.at, 0, 0); x.text = plain_text(s); x.k = key(x.text); u.event_line(x) }
+
+/// What sending a draft would do besides.
+priv fn draft_words(d: Data, m: J) -> str {
+    let out: Vec<str> = []
+    for a in m.l("draft_actions.actions") {
+        match a.o("kind") {
+            "update" => {
+                if a.has("fields.resolution") { out.push("resolve as ${resolution_label(a.o("fields.resolution"))}") } else if a.has("fields.status") { out.push("set the status to ${status_label(a.o("fields.status"))}") }
+                if a.has("fields.category") { out.push("set the category to ${category_label(a.o("fields.category"))}") }
+                if a.has("fields.project_ids") { out.push("set the project to ${d.projects(a, "fields.project_ids")}") }
+                if a.has("fields.tags") { out.push("set the tags to ${a.join("fields.tags", ", ")}") }
+                if a.has("fields.language") { out.push("set the language to ${language_label(a.o("fields.language"))}") }
+                if a.has("fields.priority") { out.push(if a.n("fields.priority") > 0 { "set high priority" } else { "set normal priority" }) }
+                if a.has("fields.snoozed_until") || a.has("fields.snooze_release") { out.push("snooze the ticket") }
+            },
+            "requests" => { let s: str = "ask for "; for i in 0..a.l("kinds").len() { if i > 0 { s.push(", ") }; s.push(small(request_label(a.l("kinds")[i].text))) }; out.push(s) },
+            "release_watch" => out.push("tell the player when ${d.project(a.o("project_id"))} ${a.s("version")} is out"),
+            "release_watch_remove" => out.push("remove a release watch"),
+            "issue_linked" => out.push("put the ticket on hold for the linked issue"),
+            "escalate" => out.push("escalate the question to a developer"),
+            "incident" => out.push("add the ticket to the incident"),
+            _ => {},
+        }
+    }
+    if out.is_empty() { return "" }
+    let s: str = "Will also "
+    for i in 0..out.len() { if i > 0 { s.push(if i + 1 == out.len() { " and " } else { ", " }) }; s.push(out[i]) }
+    s
+}
+
+/// A file someone sent: a picture as itself, anything else as a card.
+priv fn Ui.file_card(mut u: Ui, d: Data, t: J, id: str, ours: bool, shift: f32) needs { Canvas } {
+    let l: Look = u.look
+    let f: view J = file_of(t, id)
+    if f.s("file_name").is_empty() { return }
+    let gone: bool = f.has("gone_at")
+    let y: f32 = u.y
+    let name: str = f.o("file_name")
+    if is_image(f) && !gone && f.s("ready") != "false" {
+        let url: str = file_path(id)
+        let (pic, pw, ph, bad) = if u.sees(y - 900.0, 2100.0) { u.photo(d, url) } else { let r: (u64, f32, f32, bool) = (0, 0.0, 0.0, false); for p in d.photos { if p.url == url { r = (p.ref, p.w, p.h, p.bad) } }; r }
+        if !bad {
+            let w: f32 = std.num.min((u.wide - shift) * 0.72, 300.0)
+            let h: f32 = 130.0
+            if pw > 0.0 && ph > 0.0 {
+                h = w * ph / pw
+                if h > 260.0 { h = 260.0; w = std.num.max(90.0, h * pw / ph) }
+                h = std.num.max(44.0, h)
+            }
+            u.y += h + 9.0
+            if u.sees(y, h) {
+                let x: f32 = if ours { u.x + u.wide - w } else { u.x + shift }
+                let me: u64 = key_s("pic", id)
+                if u.tap(me, x, y, w, h) { u.sheet("picture", "${t.s("id")}/$id") }
+                if pic != 0 { Canvas.image(pic, x, y, w, h, 16.0) } else { Canvas.rect(x, y, w, h, 16.0, l.card); u.spin(x + w / 2.0, y + h / 2.0, 9.0, 2.4, l.dim) }
+                let g: f32 = u.glow(me)
+                if g > 0.01 { Canvas.rect(x, y, w, h, 16.0, faint(l.ink, 0.12 * g)) }
+            }
+            return
+        }
+    }
+    let w: f32 = std.num.min(u.wide - shift, 300.0)
+    let h: f32 = 58.0
+    u.y += h + 9.0
+    if !u.sees(y, h) { return }
+    let x: f32 = if ours { u.x + u.wide - w } else { u.x + shift }
+    let me: u64 = key_s("file", id)
+    if u.tap(me, x, y, w, h) && !gone { if is_text(f) { u.go("file", "${t.s("id")}/$id") } else if is_image(f) { u.sheet("picture", "${t.s("id")}/$id") } else { u.acts.push(.File { ready: false, parts: [file_path(id), name.clone(), f.o("content_type")] }) } }
+    Canvas.rect(x, y, w, h, 18.0, l.card)
+    let g: f32 = u.glow(me)
+    if g > 0.01 { Canvas.rect(x, y, w, h, 18.0, faint(l.ink, 0.08 * g)) }
+    let crash: bool = f.s("kind") == "crash_report"
+    u.disc(if is_image(f) { I_IMAGE } else if crash { I_BUG } else { I_FILE_TEXT }, x + 30.0, y + h / 2.0, 18.0, 18.0, l.back(if crash { BAD } else { INFO }), l.fore(if crash { BAD } else { INFO }))
+    let _ = u.line(name, x + 58.0, y + 20.0, w - 98.0, 14.0, SEMI, l.ink)
+    let sub: str = if gone { if f.s("storage") == "discord_ref" { "No longer on Discord" } else { "Didn't come through" } } else if f.s("ready") == "false" { "Still being copied from Discord" } else { "${match f.o("kind") { "log" => "Log", "crash_report" => "Crash report", "screenshot" => "Picture", _ => "File" }} · ${size_text(f.n("size_bytes"))}${if f.b("redacted") { " · redacted" } else { "" }}" }
+    let _ = u.line(sub, x + 58.0, y + 39.0, w - 98.0, 12.0, REG, l.dim)
+    if !gone { Canvas.icon(if is_text(f) || is_image(f) { I_CHEVRON_RIGHT } else { I_DOWNLOAD }, x + w - 32.0, y + h / 2.0 - 9.0, 18.0, l.dim) }
+}
+
+/// A link of Frost's that somebody has to allow.
+pub fn Ui.approval_card(mut u: Ui, d: Data, t: J, a: J) needs { Canvas } {
+    let l: Look = u.look
+    let id: str = a.o("id")
+    let url: str = a.o("url")
+    let s: str = "$url${if a.s("link_text").is_empty() { "" } else { "\nLink text: “${a.s("link_text")}”" }}${if a.b("text_names_other_site") { "\nThe text names a different site than the one it goes to." } else { "" }}${if a.s("reason").is_empty() { "" } else { "\n${a.s("reason")}" }}"
+    let b: u64 = u.lay(key(s), s, u.wide - 30.0, 13.0, REG, false)
+    let act: bool = t.b("can_manage") || d.can(P_MANAGE)
+    let h: f32 = 38.0 * l.font + u.blocks[b].h + (if act { 62.0 } else { 14.0 })
+    let y: f32 = u.y
+    u.y += h + 9.0
+    if !u.sees(y, h) { return }
+    Canvas.rect(u.x, y, u.wide, h, 20.0, l.note)
+    Canvas.icon(I_LINK, u.x + 15.0, y + 12.0, 16.0, l.on_note)
+    let _ = u.line("Link waiting for approval", u.x + 37.0, y + 20.0, u.wide - 50.0, 13.5, BOLD, l.on_note)
+    if u.tap(key_s("ap.o", id), u.x, y, u.wide, h - (if act { 56.0 } else { 0.0 })) { u.sheet("link", url) }
+    u.block(b, u.x + 15.0, y + 36.0 * l.font, LEFT, l.ink)
+    if !act { return }
+    let w: f32 = (u.wide - 38.0) / 2.0
+    let busy: bool = d.sent("approval:$id")
+    if u.button(key_s("ap.y", id), "Approve", .Some(I_CHECK), u.x + 15.0, y + h - 53.0, w, 40.0, FILLED, busy) { u.decide(id, "approve") }
+    if u.button(key_s("ap.n", id), "Deny", .None, u.x + 23.0 + w, y + h - 53.0, w, 40.0, GREY, busy) { u.decide(id, "deny") }
+}
+pub fn Ui.decide(mut u: Ui, id: str, what: str) {
+    u.acts.push(.Send(Ask { key: "approval:$id", method: "PUT", path: "/link-approvals/$id", body: obj(["decision", quote(what)]), note: if what == "deny" { "Link denied. The reply goes out without it." } else { "Link approved" }, stale: ["/link-approvals", "/tickets", "/feed"] }))
+}
+
+/// A message of ours that the backend doesn't have yet.
+priv fn Ui.on_its_way(mut u: Ui, s: Sending, t: J) needs { Canvas } {
+    let l: Look = u.look
+    let note: bool = s.mode == "note" || s.mode == "whisper"
+    let most: f32 = if note { u.wide } else { u.wide * 0.87 }
+    let b: u64 = u.lay(key(s.text), s.text, most - 30.0, 15.0, REG, true)
+    let sub: str = if s.bad.is_empty() { if !s.id.is_empty() { "Sent" } else if s.pics.is_empty() { "Sending" } else { "Sending ${count(s.pics.len().to_i64(), "picture", "pictures")}" } } else { "Not sent. ${s.bad.replace("Try again.", "").trim()} Tap to send again, hold for more." }
+    let f: u64 = u.lay(key(sub), sub, most - 30.0, 11.5, MED, false)
+    let h: f32 = 12.0 + u.blocks[b].h + u.blocks[f].h + 16.0
+    let w: f32 = if note { most } else { std.num.max(u.blocks[b].w, u.blocks[f].w) + 30.0 }
+    let y: f32 = u.y
+    u.y += h + 9.0
+    let x: f32 = u.x + u.wide - w
+    let back: u32 = if !s.bad.is_empty() { l.bad } else if s.mode == "whisper" { l.frost } else if note { l.note } else { l.mine }
+    if !s.bad.is_empty() {
+        let hit: u8 = u.tap_hold(key(s.key), x, y, w, h)
+        if hit == 1 { u.acts.push(.Do { what: "send again", id: s.key.clone() }) } else if hit == 2 { u.sheet("unsent", s.key) }
+    }
+    Canvas.corners(x, y, w, h, 20.0, 20.0, if note { 20.0 } else { 5.0 }, 20.0, if s.id.is_empty() && s.bad.is_empty() { faint(back, 0.8) } else { back })
+    u.block(b, x + 15.0, y + 12.0, LEFT, l.ink)
+    u.block(f, x + 15.0, y + h - u.blocks[f].h - 10.0, LEFT, if s.bad.is_empty() { l.dim } else { l.on_bad })
+    let _ = t.kind
+}
+
+/// Frost at work: what it's doing, as it says so.
+priv fn Ui.frost_turn(mut u: Ui, d: Data, t: J, id: str) needs { Canvas } {
+    let l: Look = u.look
+    let step: str = if d.steps.get_view(id) is .Some(s) { s.trim() } else { "" }
+    if step.len() > 400 { step = "…${step[step.floor_char_boundary(step.len() - 380)..]}" }
+    if step.is_empty() { step = "Working on a reply" }
+    let b: u64 = u.lay(key(step), step, u.wide - 30.0, 13.0, REG, false)
+    let from: f64 = iso(t.o("agent_turn_started_at"))
+    let h: f32 = 38.0 * l.font + u.blocks[b].h + 12.0
+    let y: f32 = u.y
+    u.y += h + 9.0
+    Canvas.rect(u.x, y, u.wide, h, 20.0, l.frost)
+    u.spin(u.x + 23.0, y + 20.0, 6.5, 2.0, l.on_frost)
+    let _ = u.line("${frost(t)} is writing", u.x + 38.0, y + 20.0, u.wide - 110.0, 13.5, BOLD, l.on_frost)
+    if from > 0.0 { let s: i64 = std.num.max(0, (u.now - from).to_i64()); u.mid("${s / 60}:${two(s % 60)}", u.x + u.wide - 15.0, y + 20.0, 12.0, REG, RIGHT, l.on_frost) }
+    u.block(b, u.x + 15.0, y + 36.0 * l.font, LEFT, l.ink)
+}
+
+/// Replies a rule suggests for this ticket.
+priv fn Ui.suggested(mut u: Ui, d: Data, t: J, id: str) needs { Canvas } {
+    let l: Look = u.look
+    let path: str = ticket_path(id, "/suggestions")
+    u.need(path, 300.0)
+    for s in d.doc(path).items() {
+        let text: str = s.o("content")
+        let b: u64 = u.lay(key(text), text, u.wide - 30.0, 13.5, REG, true)
+        let tall: f32 = std.num.min(u.blocks[b].h, 96.0 * l.font)
+        let h: f32 = 38.0 * l.font + tall + 62.0
+        let y: f32 = u.y
+        u.y += h + 9.0
+        if !u.sees(y, h) { continue }
+        Canvas.rect(u.x, y, u.wide, h, 20.0, l.card)
+        Canvas.frame(u.x, y, u.wide, h, 20.0, 1.0, l.edge)
+        Canvas.icon(I_SPARKLES, u.x + 15.0, y + 12.0, 16.0, l.main)
+        let _ = u.line("Suggested: ${s.s("macro_name")}${if s.b("resolves") { " · resolves" } else { "" }}", u.x + 37.0, y + 20.0, u.wide - 50.0, 13.5, BOLD, l.main)
+        u.push_cut(u.x, y + 34.0 * l.font, u.wide, tall + 3.0)
+        u.block(b, u.x + 15.0, y + 36.0 * l.font, LEFT, l.ink)
+        u.pop_cut()
+        let w: f32 = (u.wide - 38.0) / 2.0
+        let me: str = "$id/${s.s("rule_id")}"
+        if u.button(key_s("sg.s", me), "Send", .Some(I_SEND), u.x + 15.0, y + h - 53.0, w, 40.0, FILLED, false) { u.acts.push(.Do { what: "send suggestion", id: me.clone() }) }
+        if u.button(key_s("sg.e", me), "Edit first", .Some(I_PENCIL), u.x + 23.0 + w, y + h - 53.0, w, 40.0, GREY, false) { u.acts.push(.Do { what: "use suggestion", id: me.clone() }) }
+    }
+    let _ = t.kind
+}
+
+/// Below a conversation while messages are picked to move into a ticket of their own.
+priv fn Ui.split_panel(mut u: Ui, t: J, id: str, low: f32) needs { Canvas } {
+    let l: Look = u.look
+    let y: f32 = low - 76.0
+    Canvas.corners(0.0, y, u.w, u.h - y, 24.0, 24.0, 0.0, 0.0, l.low)
+    let n: i64 = 0
+    for m in t.l("messages") { if u.on("pick:$id:${m.n("id")}") { n += 1 } }
+    let _ = u.line(if n == 0 { "Pick messages" } else { "${count(n, "message", "messages")} picked" }, 20.0, y + 37.0, u.w - 240.0, 14.5, SEMI, l.ink)
+    if u.button(key("sp.x"), "Cancel", .None, u.w - 206.0, y + 15.0, 88.0, 44.0, GREY, false) { u.forget("pick:$id"); u.set("split:$id", "") }
+    if u.button(key("sp.ok"), "Move", .None, u.w - 110.0, y + 15.0, 96.0, 44.0, if n == 0 { OFF } else { FILLED }, false) { u.sheet("split", id) }
+}

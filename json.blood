@@ -1,0 +1,293 @@
+/// JSON as a tree to look things up in. A name that isn't there reads as empty, 0 or false, so a
+/// field the backend adds, drops or leaves null never breaks a screen.
+namespace support
+
+pub const NIL: u8 = 0
+pub const FLAG: u8 = 1
+pub const NUM: u8 = 2
+pub const STR: u8 = 3
+pub const LIST: u8 = 4
+pub const OBJ: u8 = 5
+
+pub struct J {
+    kind: u8
+    /// A string's text, a number as it was written, or `true`/`false`.
+    text: str
+    /// An object's names. Its values are in `kids`, and so are a list's items.
+    keys: Vec<str>
+    kids: Vec<J>
+    /// Always empty: what looking up something missing gives back.
+    none: Vec<J>
+    blank: str
+}
+
+pub fn json_nil() -> J { J { kind: NIL, text: "", keys: [], kids: [], none: [], blank: "" } }
+pub fn json_say(s: str) -> J { J { kind: STR, text: s.clone(), keys: [], kids: [], none: [], blank: "" } }
+pub fn json_num(n: i64) -> J { J { kind: NUM, text: "$n", keys: [], kids: [], none: [], blank: "" } }
+pub fn json_flag(b: bool) -> J { J { kind: FLAG, text: if b { "true" } else { "false" }, keys: [], kids: [], none: [], blank: "" } }
+pub fn json_list() -> J { J { kind: LIST, text: "", keys: [], kids: [], none: [], blank: "" } }
+pub fn json_obj() -> J { J { kind: OBJ, text: "", keys: [], kids: [], none: [], blank: "" } }
+
+/// `a.b.c` looks inside objects inside objects.
+pub fn J.at(v: J, k: str) -> Option<view J> {
+    let dot: u64 = 0
+    while dot < k.len() && k.byte(dot) != 46 { dot += 1 }
+    for i in 0..v.keys.len() {
+        if v.keys[i].len() == dot && k.starts_with(v.keys[i]) {
+            if dot == k.len() { return .Some(v.kids[i]) }
+            return v.kids[i].at(k[dot + 1..])
+        }
+    }
+    .None
+}
+
+/// Text, or a number as text. Null, lists and objects read as "".
+pub fn J.s(v: J, k: str) -> view str { if v.at(k) is .Some(x) { return x.text }; v.blank }
+/// The same, as a text of its own.
+pub fn J.o(v: J, k: str) -> str { v.s(k).to_owned() }
+/// The items of a list, or the values of an object.
+pub fn J.l(v: J, k: str) -> view Vec<J> { if v.at(k) is .Some(x) { return x.kids }; v.none }
+/// A copy to change.
+pub fn J.twin(v: J) -> J { parsed(v.write()) }
+/// What `k` holds, as a value of its own. `v` itself when there's nothing.
+pub fn J.sub(v: J, k: str) -> view J { if v.at(k) is .Some(x) { return x }; v }
+pub fn J.b(v: J, k: str) -> bool { v.s(k) == "true" }
+/// There, and neither null, "", false nor an empty list.
+pub fn J.has(v: J, k: str) -> bool {
+    if v.at(k) is .Some(x) { return match x.kind { NIL => false, FLAG => x.text == "true", NUM => true, STR => !x.text.is_empty(), _ => !x.kids.is_empty() } }
+    false
+}
+pub fn J.f(v: J, k: str) -> f64 { number(v.s(k)) }
+pub fn J.n(v: J, k: str) -> i64 { std.f64.round(std.num.clamp(v.f(k), -9.0e15, 9.0e15)).to_i64() }
+/// Whether a list of texts has this one.
+pub fn J.holds(v: J, k: str, s: str) -> bool { for x in v.l(k) { if x.text == s { return true } }; false }
+/// A list of texts, joined.
+pub fn J.join(v: J, k: str, gap: str) -> str {
+    let out: str = ""
+    for x in v.l(k) { if !out.is_empty() { out.push(gap) }; out.push(x.text) }
+    out
+}
+
+pub fn number(s: str) -> f64 { try { std.num.parse_f64(s)? } catch { _ => 0.0 } }
+
+pub fn J.set(mut v: J, k: str, move x: J) {
+    if v.kind != OBJ { v = json_obj() }
+    for i in 0..v.keys.len() { if v.keys[i] == k { v.kids[i] = move x; return } }
+    v.keys.push(k.clone())
+    v.kids.push(move x)
+}
+
+// ── writing ─────────────────────────────────────────────────────────────────────────────────
+
+/// A text in quotes, ready to go into a body.
+pub fn quote(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len() + 2)
+    out.push_byte(34)
+    for i in 0..s.len() {
+        let c: u8 = s.byte(i)
+        if c == 34 || c == 92 { out.push_byte(92); out.push_byte(c) }
+        else if c == 10 { out.push_str("\\n") }
+        else if c == 13 { out.push_str("\\r") }
+        else if c == 9 { out.push_str("\\t") }
+        else if c < 32 { out.push_str("\\u00"); out.push_byte(digit16(c >> 4)); out.push_byte(digit16(c & 15)) }
+        else { out.push_byte(c) }
+    }
+    out.push_byte(34)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn digit16(n: u8) -> u8 { if n < 10 { 48 + n } else { 87 + n } }
+
+/// A list of texts as JSON.
+pub fn quotes(v: Vec<str>) -> str {
+    let out: str = "["
+    for i in 0..v.len() { if i > 0 { out.push(",") }; out.push(quote(v[i])) }
+    out.push("]")
+    out
+}
+
+/// The texts of a written list.
+pub fn texts(s: str) -> Vec<str> { let out: Vec<str> = []; for x in parsed(s).kids { out.push(x.text.clone()) }; out }
+pub fn J.write(v: J) -> str { let out: str = ""; json_write(v, mut out); out }
+
+priv fn json_write(v: J, mut out: str) {
+    match v.kind {
+        NIL => out.push("null"),
+        FLAG | NUM => out.push(v.text),
+        STR => out.push(quote(v.text)),
+        LIST => {
+            out.push("[")
+            for i in 0..v.kids.len() { if i > 0 { out.push(",") }; json_write(v.kids[i], mut out) }
+            out.push("]")
+        },
+        _ => {
+            out.push("{")
+            for i in 0..v.keys.len() { if i > 0 { out.push(",") }; out.push(quote(v.keys[i])); out.push(":"); json_write(v.kids[i], mut out) }
+            out.push("}")
+        },
+    }
+}
+
+// ── reading ─────────────────────────────────────────────────────────────────────────────────
+
+/// `None` when it isn't JSON all the way through.
+pub fn parse(s: str) -> Option<J> {
+    let at: u64 = 0
+    let v: J = match json_read(s, mut at, 0) { .Some(x) => x, .None => return .None }
+    json_space(s, mut at)
+    if at != s.len() { return .None }
+    .Some(move v)
+}
+
+/// The same, with nothing standing in for what can't be read.
+pub fn parsed(s: str) -> J { match parse(s) { .Some(v) => v, .None => json_nil() } }
+
+@inline priv fn json_space(s: str, mut at: u64) { while at < s.len() { let c: u8 = s.byte(at); if c == 32 || c == 10 || c == 13 || c == 9 { at += 1 } else { break } } }
+
+priv fn json_read(s: str, mut at: u64, deep: u64) -> Option<J> {
+    if deep > 100 { return .None }
+    json_space(s, mut at)
+    if at >= s.len() { return .None }
+    let c: u8 = s.byte(at)
+    if c == 34 {
+        let t: str = match json_string(s, mut at) { .Some(t) => t, .None => return .None }
+        return .Some(J { kind: STR, text: move t, keys: [], kids: [], none: [], blank: "" })
+    }
+    if c == 123 {
+        at += 1
+        let v: J = json_obj()
+        json_space(s, mut at)
+        if at < s.len() && s.byte(at) == 125 { at += 1; return .Some(move v) }
+        loop {
+            json_space(s, mut at)
+            if at >= s.len() || s.byte(at) != 34 { return .None }
+            let k: str = match json_string(s, mut at) { .Some(t) => t, .None => return .None }
+            json_space(s, mut at)
+            if at >= s.len() || s.byte(at) != 58 { return .None }
+            at += 1
+            let x: J = match json_read(s, mut at, deep + 1) { .Some(x) => x, .None => return .None }
+            v.keys.push(move k)
+            v.kids.push(move x)
+            json_space(s, mut at)
+            if at >= s.len() { return .None }
+            let e: u8 = s.byte(at)
+            at += 1
+            if e == 125 { return .Some(move v) }
+            if e != 44 { return .None }
+        }
+    }
+    if c == 91 {
+        at += 1
+        let v: J = json_list()
+        json_space(s, mut at)
+        if at < s.len() && s.byte(at) == 93 { at += 1; return .Some(move v) }
+        loop {
+            let x: J = match json_read(s, mut at, deep + 1) { .Some(x) => x, .None => return .None }
+            v.kids.push(move x)
+            json_space(s, mut at)
+            if at >= s.len() { return .None }
+            let e: u8 = s.byte(at)
+            at += 1
+            if e == 93 { return .Some(move v) }
+            if e != 44 { return .None }
+        }
+    }
+    let from: u64 = at
+    while at < s.len() { let e: u8 = s.byte(at); if e == 44 || e == 125 || e == 93 || e <= 32 { break }; at += 1 }
+    if from == at { return .None }
+    for i in from..at { if s.byte(i) >= 128 { return .None } }
+    let word: str = s[from..at].clone()
+    if word == "null" { return .Some(json_nil()) }
+    if word == "true" || word == "false" { return .Some(J { kind: FLAG, text: move word, keys: [], kids: [], none: [], blank: "" }) }
+    if c != 45 && (c < 48 || c > 57) { return .None }
+    let ok: bool = try { let _ = std.num.parse_f64(word)?; true } catch { _ => false }
+    if !ok { return .None }
+    .Some(J { kind: NUM, text: move word, keys: [], kids: [], none: [], blank: "" })
+}
+
+priv fn json_string(s: str, mut at: u64) -> Option<str> {
+    at += 1
+    let from: u64 = at
+    // Most have nothing to undo.
+    while at < s.len() && s.byte(at) != 34 && s.byte(at) != 92 { at += 1 }
+    if at >= s.len() { return .None }
+    if s.byte(at) == 34 { let t: str = s[from..at].clone(); at += 1; return .Some(move t) }
+    let out: str = s[from..at].clone()
+    loop {
+        if at >= s.len() { return .None }
+        let c: u8 = s.byte(at)
+        if c == 34 { at += 1; return .Some(move out) }
+        if c != 92 {
+            let run: u64 = at
+            while at < s.len() && s.byte(at) != 34 && s.byte(at) != 92 { at += 1 }
+            out.push(s[run..at])
+            continue
+        }
+        if at + 1 >= s.len() { return .None }
+        let e: u8 = s.byte(at + 1)
+        at += 2
+        match e {
+            110 => out.push("\n"),
+            116 => out.push("\t"),
+            114 => out.push("\r"),
+            98 => out.push("\u{8}"),
+            102 => out.push("\u{c}"),
+            34 => out.push("\""),
+            92 => out.push("\\"),
+            47 => out.push("/"),
+            117 => {
+                let hi: u32 = match json_hex4(s, at) { .Some(x) => x, .None => return .None }
+                at += 4
+                let c32: u32 = hi
+                if hi >= 0xD800 && hi < 0xDC00 && at + 6 <= s.len() && s.byte(at) == 92 && s.byte(at + 1) == 117 {
+                    let lo: u32 = match json_hex4(s, at + 2) { .Some(x) => x, .None => return .None }
+                    if lo >= 0xDC00 && lo < 0xE000 { c32 = 0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00); at += 6 }
+                }
+                out.push(letter_text(c32))
+            },
+            _ => return .None,
+        }
+    }
+}
+
+priv fn json_hex4(s: str, at: u64) -> Option<u32> {
+    if at + 4 > s.len() { return .None }
+    let v: u32 = 0
+    for i in at..at + 4 {
+        let c: u32 = s.byte(i).to_u32()
+        let d: u32 = if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else if c >= 65 && c <= 70 { c - 55 } else { return .None }
+        v = v * 16 + d
+    }
+    .Some(v)
+}
+
+/// One character as text. Half of a pair becomes the replacement mark.
+pub fn letter_text(given: u32) -> str {
+    let c: u32 = if (given >= 0xD800 && given < 0xE000) || given > 0x10FFFF { 0xFFFD } else { given }
+    let b: Vec<u8> = []
+    if c < 0x80 { b.push(c.to_u8()) }
+    else if c < 0x800 { b.push((0xC0 | (c >> 6)).to_u8()); b.push((0x80 | (c & 63)).to_u8()) }
+    else if c < 0x10000 { b.push((0xE0 | (c >> 12)).to_u8()); b.push((0x80 | ((c >> 6) & 63)).to_u8()); b.push((0x80 | (c & 63)).to_u8()) }
+    else { b.push((0xF0 | (c >> 18)).to_u8()); b.push((0x80 | ((c >> 12) & 63)).to_u8()); b.push((0x80 | ((c >> 6) & 63)).to_u8()); b.push((0x80 | (c & 63)).to_u8()) }
+    std.text.from_utf8_lossy(b)
+}
+
+test "reads and writes" {
+    let v = parsed(" {\"a\": [1, -2.5e1, true, null], \"b\": {\"c\": \"x\\n\\\"\\u00e9\\ud83d\\ude00 ü\"}, \"n\": 12345678901234567, \"z\": null} ")
+    assert v.l("a").len() == 4
+    assert v.l("a")[1].text == "-2.5e1"
+    assert v.s("b.c") == "x\n\"é😀 ü"
+    assert v.s("n") == "12345678901234567"
+    assert v.s("nothing.at.all") == ""
+    assert v.l("b.none").len() == 0
+    assert !v.has("z")
+    assert v.has("b")
+    let again = parsed(v.write())
+    assert again.write() == v.write()
+    assert again.s("b.c") == v.s("b.c")
+    assert parsed("{\"k\":\"\\ud83d\"}").s("k") == "\u{fffd}"
+}
+
+test "refuses what is not JSON" {
+    for s in ["", "{", "[1,]", "{\"a\"}", "nope", "\"open", "[1] x", "{\"a\":1,}", "\"\\u12\"", "1.2.3"] { assert parse(s).is_none() }
+}

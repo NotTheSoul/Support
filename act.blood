@@ -1,0 +1,182 @@
+/// What a button does when that takes more than one request, and what follows once one is answered.
+namespace support
+
+pub fn App.act(mut a: App, what: str, id: str) {
+    if what.starts_with("say.") { a.say(id, what[4..].clone()); return }
+    match what {
+        "say" => a.say(id, ""),
+        "empty" => a.write(id, ""),
+        "empty box" => { a.write("say:$id", ""); a.ui.set("macro:$id", ""); a.ui.set("macro.name:$id", ""); a.ui.set("pics:$id", ""); a.keep_drafts() },
+        "s.whisper" => a.really_say(id, "whisper", false, ""),
+        "s.note" => a.really_say(id, "note", false, ""),
+        "s.helper" => { let how: str = a.ui.get("then:$id").to_owned(); a.really_say(id, "reply", true, how) },
+        "s.take" => a.send(Ask { key: "takeover:$id", method: "POST", path: ticket_path(id, "/takeover"), body: "", then: "say it", stale: ["/tickets", "/feed", "/me/status", "/staff"] }),
+        "say and resolve" => { a.ui.set("next:$id", a.ui.get("resolve.body:$id").to_owned()); a.shut(); a.really_say(id, "reply", false, "resolve") },
+        "resolve" => { let b: str = a.ui.get("resolve.body:$id").to_owned(); a.settle_ticket(id, b, if b.contains("\"closed\"") { "Closed" } else { "Resolved" }, "shut") },
+        "send again" => { if a.sending(id) is .Some(i) { a.post_again(i) } },
+        "forget message" => { if a.sending(id) is .Some(i) { let _ = a.d.sending.try_remove(i) } },
+        "take back" => { if a.sending(id) is .Some(i) { let (t, s, m) = (a.d.sending[i].ticket.clone(), a.d.sending[i].text.clone(), a.d.sending[i].mode.clone()); let _ = a.d.sending.try_remove(i); a.add_text(t, s); a.ui.set("mode:$t", m) } },
+        "edit draft" | "quote" => {
+            let (t, m) = halves(id)
+            let s: str = message_of(a.d.ticket(t), m).o("content")
+            if what == "quote" {
+                let out: str = ""
+                for l in s.lines() { out.push("> "); out.push(l); out.push("\n") }
+                a.add_text(t, out)
+            } else { a.add_text(t, s); a.ui.set("mode:$t", "reply") }
+            a.focus("say:$t")
+        },
+        "send suggestion" | "use suggestion" => {
+            let (t, r) = halves(id)
+            let found: Option<J> = .None
+            for s in a.d.doc(ticket_path(t, "/suggestions")).items() { if s.s("rule_id") == r { found = .Some(s.clone()) } }
+            let .Some(s) = move found else { return }
+            if what == "use suggestion" { a.add_text(t, s.o("content")); a.ui.set("macro:$t", s.o("macro_id")); a.ui.set("macro.name:$t", s.o("macro_name")); a.ui.set("mode:$t", "reply"); a.focus("say:$t"); return }
+            a.post(t, s.o("content"), "reply", obj(["content", quote(s.o("content")), "internal", "false", "macro_id", quote(s.o("macro_id"))]), ticket_path(t, "/messages"))
+        },
+        "add picture" => {
+            let t: str = a.ui.get("attach.to").to_owned()
+            let was: str = a.ui.get("pics:$t").to_owned()
+            let kept: str = ""
+            let had: bool = false
+            for p in was.split("\n") { if p.is_empty() { continue }; if p == id { had = true; continue }; if !kept.is_empty() { kept.push("\n") }; kept.push(p) }
+            if !had { if a.ui.picked(t) >= 4 { a.tell("A message can have up to 4 pictures.", true); return }; if !kept.is_empty() { kept.push("\n") }; kept.push(id) }
+            a.ui.set("pics:$t", kept)
+        },
+        "allow pictures" => a.out.push(.AskPictures),
+        _ => a.act_more(what, id),
+    }
+}
+
+priv fn App.sending(a: App, k: str) -> Option<u64> { for i in 0..a.d.sending.len() { if a.d.sending[i].key == k { return .Some(i) } }; .None }
+priv fn App.settle_ticket(mut a: App, id: str, body: str, note: str, then: str) {
+    a.send(Ask { key: "resolve:$id", method: "PUT", path: ticket_path(id, ""), body: body.clone(), note: note.clone(), then: then.clone(), stale: ["/tickets", "/feed", "/me/status"] })
+}
+/// Once a reply that also resolves has arrived.
+pub fn App.said(mut a: App, ticket: str, body: str) { a.settle_ticket(ticket, body, "Sent and resolved", "") }
+
+/// What follows a change. Its note was said already if it went well.
+pub fn App.after(mut a: App, k: Ask, ok: bool, status: i64, v: J) {
+    if !ok {
+        if k.then == "claimed" && status == 409 { a.tell(if v.s("owner_name").is_empty() { "Someone else took this ticket first." } else { "${v.s("owner_name")} took this ticket first." }, true); return }
+        if k.then == "claimed" && status == 429 { a.tell(if v.s("message").is_empty() { "You're at your claim limit. Release a ticket first." } else { v.o("message") }, true); return }
+        a.tell(why(status, v), true)
+        return
+    }
+    if k.then.starts_with("macro ") {
+        let t: str = a.ui.get("macro.for").to_owned()
+        a.shut_all()
+        a.add_text(t, v.o("content"))
+        a.ui.set("macro:$t", k.then[6..].clone())
+        a.ui.set("macro.name:$t", a.ui.get("macro.name").to_owned())
+        a.ui.set("mode:$t", "reply")
+        return
+    }
+    let at: str = ""
+    if k.path.starts_with("/tickets/") { let (x, _) = halves(k.path[9..].clone()); at = move x }
+    match k.then {
+        "" | "claimed" => {},
+        "back" => { a.shut_all(); a.pop() },
+        "shut" => a.shut_all(),
+        "open" => a.go("ticket", at),
+        "say it" => {
+            let how: str = a.ui.get("then:$at").to_owned()
+            if how == "resolve" { a.sheet("resolve", at); a.ui.set("resolve.send", "1") } else { a.really_say(at, "reply", false, how) }
+        },
+        "filed" => {
+            a.shut_all()
+            for f in ["is.title", "is.summary", "is.steps", "is.expected", "is.actual", "is.versions", "is.number"] { a.ui.set(f, "") }
+            if v.s("state") == "draft" { a.tell("GitHub didn't take it, so it's saved as a draft under Issues.", true) } else if v.has("number") { a.tell("Filed as #${v.n("number")}", false) }
+        },
+        "split" => {
+            a.ui.forget("pick:$at"); a.ui.set("split:$at", "")
+            a.shut_all()
+            a.tell("Moved to #${v.n("number")}", false)
+            if v.has("id") { a.go("ticket", v.o("id")) }
+        },
+        "merged" => { a.shut_all(); a.pop() },
+        "open url" => { if v.s("url").is_empty() { a.tell("That isn't ready yet.", true) } else { a.out.push(.Open(v.o("url"))) } },
+        _ => a.after_more(k, v),
+    }
+}
+
+// ── pictures ────────────────────────────────────────────────────────────────────────────────
+
+/// Puts a message on its way whose pictures have to be uploaded first.
+pub fn App.send_pictures(mut a: App, id: str, text: str, mode: str, move o: J, pics: str) {
+    let list: Vec<str> = []
+    for p in pics.split("\n") { if !p.is_empty() { list.push(p.clone()) } }
+    a.ui.set("pics.now", quotes(list))
+    a.post(id, text, mode, o.write(), ticket_path(id, "/messages"))
+    a.ui.set("pics.now", "")
+}
+/// Uploads the next picture of a message, one after the other so that they stay in order.
+pub fn App.upload(mut a: App, i: u64) {
+    let s: view Sending = a.d.sending[i]
+    let (k, t, pic) = (s.key.clone(), s.ticket.clone(), s.pics[s.done.len()].clone())
+    a.ids += 1
+    let parts: Vec<str> = ["POST", "${a.server}${full(ticket_path(t, "/images"))}", pic, "Authorization", "Bearer ${a.token}", "Accept", "application/json"]
+    a.reqs.push(Req { id: a.ids, kind: Q_PIC, path: "", at: a.ui.t, turn: 0, ask: Ask { key: move k, method: "POST", path: "", body: "" } })
+    a.out.push(.Upload { id: a.ids, parts: move parts })
+}
+pub fn App.uploaded(mut a: App, k: str, status: i64, ok: bool, v: J) {
+    let .Some(i) = a.sending(k) else { return }
+    if !ok || v.s("id").is_empty() { a.d.sending[i].bad = if status == 1 { v.o("message") } else { why(status, v) }; a.tell(a.d.sending[i].bad.clone(), true); return }
+    a.d.sending[i].done.push(v.o("id"))
+    if a.d.sending[i].done.len() == a.d.sending[i].pics.len() {
+        let b: J = parsed(a.d.sending[i].body)
+        let ids: str = quotes(a.d.sending[i].done)
+        b.set("image_ids", parsed(ids))
+        a.d.sending[i].body = b.write()
+    }
+    a.post_again(i)
+}
+
+/// Loads the pictures the last frame wanted, and lets go of those nobody looked at for a while.
+pub fn App.pictures(mut a: App) {
+    let now: u64 = a.ui.frame
+    let on_way: u64 = 0
+    for p in a.d.photos { if p.ref == 0 && !p.bad { on_way += 1 } }
+    let wants: Vec<str> = std.mem.take(mut a.ui.wants)
+    for url in wants {
+        let known: bool = false
+        for p in mut a.d.photos { if p.url == url { known = true; p.seen = now; if p.bad && a.ui.t - p.at > 45.0 { p.url = "" ; p.bad = true; known = false } } }
+        if known || on_way >= 24 { continue }
+        on_way += 1
+        a.ids += 1
+        let own: bool = url.starts_with("/")
+        let parts: Vec<str> = ["GET", if own { "${a.server}${full(url)}" } else { url.clone() }, ""]
+        if own { parts.push("Authorization"); parts.push("Bearer ${a.token}") }
+        a.d.photos.push(Photo { url: url.clone(), id: a.ids, ref: 0, w: 0.0, h: 0.0, bad: false, seen: now, at: a.ui.t })
+        a.out.push(.Photo { id: a.ids, parts: move parts })
+    }
+    if a.d.photos.len() < 90 { return }
+    let kept: Vec<Photo> = []
+    // Big ones go first: heads are small and come back all the time.
+    let most: u64 = if a.d.photos.len() > 220 { 200 } else { 2500 }
+    for p in move std.mem.take(mut a.d.photos) {
+        if now - p.seen < most || p.ref == 0 && !p.bad || p.w <= 128.0 && a.ids - p.id < 4000 && now - p.seen < 20000 { kept.push(move p) }
+        else if p.ref != 0 { a.out.push(.DropPhoto(p.ref)) }
+    }
+    a.d.photos = move kept
+}
+pub fn App.act_more(mut a: App, what: str, id: str) {
+    match what {
+        "find in file" => a.write("rd.find", id),
+        _ => a.tell("$what $id", true),
+    }
+}
+pub fn App.after_more(mut a: App, k: Ask, v: J) {
+    match k.then {
+        "incident made" => {
+            // The warning that led to it is dealt with.
+            let c: str = a.ui.get("inc.cand").to_owned()
+            if !c.is_empty() { a.send(Ask { key: "cand:$c", method: "DELETE", path: "/agent/incident-candidates/$c", body: "", stale: ["/agent/incident-candidates"] }) }
+            a.ui.forget("inc.")
+            a.pop()
+            if v.has("id") { a.go("incident", v.o("id")) }
+        },
+        "rule tested" => a.ui.set("ru.result", v.write()),
+        _ => {},
+    }
+}

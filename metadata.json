@@ -1,6 +1,0 @@
-{
-  "name": "Polyfrost Support",
-  "description": "Native Android staff client for the Polyfrost Plus Support workspace with real backend transport, strict permission gating, live SSE updates, and full operations parity.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}

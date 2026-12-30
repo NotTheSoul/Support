@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# `blood`, out of the way of everything else. CORES=0,1 keeps it to those.
+cd "$(dirname "$0")/.."
+export PATH="$HOME/.blood/bin:$PATH"
+exec nice -n 19 ${CORES:+taskset -c $CORES} blood "$@"

@@ -1,0 +1,328 @@
+/// Our own thread: it owns the app's state, waits for something to happen, thinks, and draws when
+/// there is something new to see. Nothing to see, nothing drawn, and the phone rests.
+namespace support
+
+@target(os: "linux") @c_fn("sup_app") fn app_thread(at: u64) -> u64 { provide { std.Unsafe } { provide { All } { stay(at) } }; 0 }
+@target(os: "linux") @c_fn("sup_app_once") fn app_once(at: u64) {
+    provide { std.Unsafe } { let pen_at: u64 = live(host(at), L_PEN); provide { All, Canvas.Phone(pen_at) } { live_once(at) } }
+}
+@target(os: "linux") @c_fn("sup_on_frame") fn frame_due(ns: i64, at: u64) {
+    provide { std.Unsafe } { let h: Host = host(at); set_live(h, L_FRAME_NS, ns.to_u64()); set_live(h, L_FRAME, 1) }
+}
+
+/// A fault ends `live_once`; the app then starts again on the same window, still signed in.
+priv fn stay(at: u64) needs { All, std.Unsafe } {
+    let h: Host = host(at)
+    let _ = j_attach(h.vm)
+    while live(h, L_CLOSING) == 0 {
+        Droid.run(Droid.app_once().raw(), at)
+        if live(h, L_CLOSING) == 0 {
+            set_live(h, L_FAULTS, live(h, L_FAULTS) + 1)
+            say_log(h, "the app's thread broke and starts again")
+            if live(h, L_FAULTS) > 20 { break }
+        }
+    }
+    j_detach(h.vm)
+}
+
+struct Shell {
+    at: u64
+    h: Host
+    env: u64
+    looper: u64
+    clock: u64
+    pen: u64
+    prefs: u64
+    window: u64
+    surface: u64
+    queue: u64
+    awake: bool
+    asked: bool
+    /// Real pixels in a dp.
+    scale: f64
+    m_lock: u64
+    m_post: u64
+    m_scale: u64
+    m_wipe: u64
+    /// The second finger, as its id plus one, for pinching.
+    finger: i64
+    other: i64
+}
+
+priv fn live_once(at: u64) needs { All, Canvas, std.Unsafe } {
+    let h: Host = host(at)
+    let env: u64 = j_attach(h.vm)
+    j_enter(env)
+    let looper: u64 = Droid.prepare(h.ndk.prepare, 1)
+    let _ = Droid.watch(h.ndk.watch, looper, h.app.out, 1, 1, 0, 0)
+    let pen_at: u64 = live(h, L_PEN)
+    put(pen_at, make_pen(env, j_get(env, h.me, c"getAssets", c"()Landroid/content/res/AssetManager;", [0])))
+    let surface: u64 = j_class(env, c"android/view/Surface")
+    let canvas: u64 = j_class(env, c"android/graphics/Canvas")
+    let s: Shell = Shell {
+        at, h, env, looper, clock: Droid.here(h.ndk.clock), pen: pen_at,
+        prefs: j_keep(env, j_get(env, h.me, c"getSharedPreferences", c"(Ljava/lang/String;I)Landroid/content/SharedPreferences;", [j_text(env, "support"), 0])),
+        window: 0, surface: 0, queue: 0, awake: live(h, L_AWAKE) == 1, asked: false, scale: 2.0,
+        m_lock: j_method(env, surface, c"lockHardwareCanvas", c"()Landroid/graphics/Canvas;"),
+        m_post: j_method(env, surface, c"unlockCanvasAndPost", c"(Landroid/graphics/Canvas;)V"),
+        m_scale: j_method(env, canvas, c"scale", c"(FF)V"), m_wipe: j_method(env, canvas, c"drawColor", c"(I)V"),
+        finger: 0, other: 0,
+    }
+    let a: App = App.new(now(WALL), now(MONO))
+    s.open(mut a)
+    let bad: str = j_trouble(env)
+    if !bad.is_empty() { say_log(h, "starting: $bad") }
+    j_leave(env)
+    if live(h, L_FAULTS) > 0 { a.broke() }
+    s.take_insets(mut a, live(h, L_INSETS), live(h, L_IME))
+    // After a fault, the window and the touches are still where they were.
+    if live(h, L_SURFACE) != 0 { j_do(env, live(h, L_SURFACE), c"release", c"()V", [0]); let _ = j_threw(env); j_let_go(env, live(h, L_SURFACE)); set_live(h, L_SURFACE, 0) }
+    if live(h, L_WINDOW) != 0 { s.take_window(mut a, live(h, L_WINDOW)) }
+    if live(h, L_QUEUE) != 0 {
+        s.take_queue(live(h, L_QUEUE))
+        if live(h, L_EVENT) != 0 { Droid.finish(h.ndk.finish, s.queue, live(h, L_EVENT), 1); set_live(h, L_EVENT, 0) }
+    }
+
+    while live(h, L_CLOSING) == 0 {
+        s.obey(mut a)
+        s.ask(a)
+        let t: f64 = now(MONO)
+        let ms: i32 = if a.wake_at <= 0.0 { -1 } else if a.wake_at <= t { 0 } else { std.f64.ceil(std.num.clamp((a.wake_at - t) * 1000.0, 1.0, 600000.0)).to_i32() }
+        let who: i32 = Droid.wait(h.ndk.wait, ms, 0, 0, 0)
+        j_enter(env)
+        a.clock(now(MONO), now(WALL))
+        if who == 1 || ready(h.app.out, 0) { s.read_letters(mut a) }
+        if who == 2 { s.read_touches(mut a) }
+        if live(h, L_CLOSING) == 0 {
+            a.tick()
+            if live(h, L_FRAME) == 1 {
+                set_live(h, L_FRAME, 0)
+                s.asked = false
+                if s.awake { s.paint(mut a, live(h, L_FRAME_NS).to_f64() / 1e9) }
+            }
+        }
+        let _ = j_threw(env)
+        j_leave(env)
+    }
+    s.drop_window()
+}
+
+/// The answers and events that came in through the pipe.
+priv fn Shell.read_letters(mut s: Shell, mut a: App) needs { All, Canvas, std.Unsafe } {
+    let h: Host = s.h
+    let n: u64 = 0
+    while n < 200 && ready(h.app.out, 0) {
+        n += 1
+        let l: Letter = match collect(h.app.out) { .Some(x) => x, .None => break }
+        match l.kind {
+            E_RESUME => { s.awake = true; set_live(h, L_AWAKE, 1); a.front(true) },
+            E_PAUSE => { s.awake = false; set_live(h, L_AWAKE, 0); a.front(false) },
+            E_FOCUS => { s.measure(mut a); a.dirty = true },
+            E_WINDOW => s.take_window(mut a, l.a),
+            E_WINDOW_GONE => { s.drop_window(); set_live(h, L_WINDOW, 0); s.done() },
+            E_REDRAW => { s.measure(mut a); if s.window != 0 { s.paint(mut a, now(MONO)) }; s.done() },
+            E_QUEUE => s.take_queue(l.a),
+            E_QUEUE_GONE => { if s.queue != 0 { Droid.detach(h.ndk.detach, s.queue) }; s.queue = 0; set_live(h, L_QUEUE, 0); s.done() },
+            E_CONFIG => s.measure(mut a),
+            E_INSETS => s.take_insets(mut a, l.a, l.b),
+            E_TYPED => a.typed(l.text(), (l.a & 0xFFFF_FFFF).to_i64(), l.b, l.c.to_f64() / s.scale),
+            E_EDIT_GONE => a.edit_gone(l.b),
+            E_QUIT => { set_live(h, L_CLOSING, 1); return },
+            R_HTTP => { let v: Vec<str> = unpack(l.body); a.answered(l.a, l.b.to_i64(), v[0], v[1], v[2], v[3]) },
+            R_PHOTO => a.photo(l.a, l.b, (l.c & 0xFFFF_FFFF).to_f64(), (l.c >> 32).to_f64()),
+            R_STREAM => a.streamed(l.a, l.b == 1, l.text()),
+            R_STREAM_END => a.stream_ended(l.a, l.b.to_i64()),
+            _ => {},
+        }
+    }
+}
+
+priv fn Shell.done(s: Shell) needs { Os } { let _ = Os.write(s.h.done.in_, Word { v: 1 }, 8) }
+
+// ── the window ──────────────────────────────────────────────────────────────────────────────
+
+priv fn Shell.take_window(mut s: Shell, mut a: App, w: u64) needs { All, std.Unsafe } {
+    s.drop_window()
+    s.window = w
+    s.surface = j_keep(s.env, Droid.surface(s.h.ndk.surface, s.env, w))
+    set_live(s.h, L_WINDOW, w)
+    set_live(s.h, L_SURFACE, s.surface)
+    if s.h.ndk.rate != 0 { let _ = Droid.rate(s.h.ndk.rate, w, 120.0, 0) }
+    s.measure(mut a)
+    a.dirty = true
+}
+
+priv fn Shell.drop_window(mut s: Shell) needs { All, std.Unsafe } {
+    if s.surface != 0 {
+        j_do(s.env, s.surface, c"release", c"()V", [0])
+        let _ = j_threw(s.env)
+        j_let_go(s.env, s.surface)
+    }
+    s.surface = 0
+    s.window = 0
+    set_live(s.h, L_SURFACE, 0)
+}
+
+priv fn Shell.take_queue(mut s: Shell, q: u64) needs { All, std.Unsafe } {
+    s.queue = q
+    set_live(s.h, L_QUEUE, q)
+    Droid.attach(s.h.ndk.attach, q, s.looper, 2, 0, 0)
+}
+
+priv fn Shell.measure(mut s: Shell, mut a: App) needs { All, std.Unsafe } {
+    let k: Ndk = s.h.ndk
+    // Asked of the activity: what the window was made with stays as it was then.
+    let c: u64 = j_get(s.env, j_get(s.env, s.h.me, c"getResources", c"()Landroid/content/res/Resources;", [0]), c"getConfiguration", c"()Landroid/content/res/Configuration;", [0])
+    let dpi: f64 = j_read(s.env, c, c"densityDpi").to_f64()
+    let dark: bool = (j_read(s.env, c, c"uiMode") / 16) % 4 == 2
+    let _ = j_threw(s.env)
+    if dpi >= 80.0 && dpi <= 2000.0 { s.scale = dpi / 160.0 }
+    // What was said about the bars before this was in another scale.
+    s.take_insets(mut a, live(s.h, L_INSETS), live(s.h, L_IME))
+    if s.window != 0 { a.sized(Droid.size(k.width, s.window).to_f64() / s.scale, Droid.size(k.height, s.window).to_f64() / s.scale, s.scale, dark) }
+}
+
+priv fn Shell.take_insets(s: Shell, mut a: App, v: u64, k: u64) {
+    a.inset((v & 0xFFFF).to_f64() / s.scale, ((v >> 16) & 0xFFFF).to_f64() / s.scale, ((v >> 32) & 0xFFFF).to_f64() / s.scale, (v >> 48).to_f64() / s.scale, k.to_f64() / s.scale)
+}
+
+/// Asks for the next frame, if there is something to draw and something to draw on.
+priv fn Shell.ask(mut s: Shell, a: App) needs { All } {
+    if s.asked || !s.awake || s.window == 0 || !a.dirty { return }
+    s.asked = true
+    Droid.next(s.h.ndk.next, s.clock, Droid.on_frame().raw(), s.at)
+}
+
+priv fn Shell.paint(mut s: Shell, mut a: App, t: f64) needs { All, Canvas, std.Unsafe } {
+    if s.surface == 0 { return }
+    let c: u64 = j_obj(s.env, s.surface, s.m_lock, [0])
+    if j_threw(s.env) || c == 0 { return }
+    let q: Pen = pen(s.pen)
+    q.canvas = c
+    put(s.pen, q)
+    j_void(s.env, c, s.m_wipe, [argb(a.ui.look.bg)])
+    j_void(s.env, c, s.m_scale, [jf(s.scale.to_f32()), jf(s.scale.to_f32())])
+    a.draw(t)
+    // A canvas that something went wrong on still has to be handed back.
+    let bad: str = j_trouble(s.env)
+    if !bad.is_empty() { say_log(s.h, "drawing: $bad") }
+    j_void(s.env, s.surface, s.m_post, [c])
+    j_drop(s.env, c)
+}
+
+// ── fingers and the Back key ────────────────────────────────────────────────────────────────
+
+priv fn Shell.read_touches(mut s: Shell, mut a: App) needs { All, std.Unsafe } {
+    let e: u64 = 0
+    let k: Ndk = s.h.ndk
+    while s.queue != 0 && Droid.event(k.event, s.queue, mut e) >= 0 {
+        if Droid.before(k.before, s.queue, e) != 0 { continue }
+        set_live(s.h, L_EVENT, e)
+        let used: i32 = match Droid.what(k.kind, e) {
+            2 => { s.touch(mut a, e); 1 },
+            // Back is ours, volume and the like are not.
+            1 => if Droid.what(k.key, e) == 4 { if Droid.what(k.key_act, e) == 1 { a.back() }; 1 } else { 0 },
+            _ => 0,
+        }
+        Droid.finish(k.finish, s.queue, e, used)
+        set_live(s.h, L_EVENT, 0)
+    }
+}
+
+priv fn Shell.touch(mut s: Shell, mut a: App, e: u64) needs { All } {
+    let k: Ndk = s.h.ndk
+    let act: u32 = Droid.what(k.act, e).to_u32()
+    let i: u64 = ((act >> 8) & 0xFF).to_u64()
+    let t: f64 = Droid.time(k.time, e).to_f64() / 1e9
+    match act & 0xFF {
+        0 | 5 => {
+            let id: i64 = Droid.which(k.which, e, i).to_i64() + 1
+            let x: f64 = Droid.place(k.x, e, i).to_f64() / s.scale
+            let y: f64 = Droid.place(k.y, e, i).to_f64() / s.scale
+            if act & 0xFF == 0 { s.finger = id; s.other = 0; a.touch(0, x, y, t) }
+            else if s.other == 0 { s.other = id; a.touch(4, x, y, t) }
+        },
+        2 => {
+            for n in 0..Droid.count(k.count, e) {
+                let id: i64 = Droid.which(k.which, e, n).to_i64() + 1
+                let x: f64 = Droid.place(k.x, e, n).to_f64() / s.scale
+                let y: f64 = Droid.place(k.y, e, n).to_f64() / s.scale
+                if id == s.finger { a.touch(1, x, y, t) } else if id == s.other { a.touch(5, x, y, t) }
+            }
+        },
+        1 | 6 => {
+            let id: i64 = Droid.which(k.which, e, i).to_i64() + 1
+            let x: f64 = Droid.place(k.x, e, i).to_f64() / s.scale
+            let y: f64 = Droid.place(k.y, e, i).to_f64() / s.scale
+            if id == s.finger { s.finger = 0; a.touch(2, x, y, t) } else if id == s.other { s.other = 0; a.touch(6, x, y, t) }
+        },
+        3 => { s.finger = 0; s.other = 0; a.touch(3, 0.0, 0.0, t) },
+        _ => {},
+    }
+}
+
+// ── what the app asks for ───────────────────────────────────────────────────────────────────
+
+priv fn Shell.obey(mut s: Shell, mut a: App) needs { All, std.Unsafe } {
+    if a.out.is_empty() { return }
+    let h: Host = s.h
+    let todo: Vec<Out> = std.mem.take(mut a.out)
+    j_enter(s.env)
+    for o in move todo {
+        match move o {
+            .Http { id, wait_ms, parts } => post(h.jobs.in_, Letter { kind: J_HTTP, a: id, b: wait_ms, c: 0, body: pack(parts) }),
+            .File { id, ready, parts } => post(h.jobs.in_, Letter { kind: J_FILE, a: id, b: if ready { 1 } else { 0 }, c: 0, body: pack(parts) }),
+            .Photo { id, parts } => post(h.photos.in_, Letter { kind: J_PHOTO, a: id, b: 0, c: 0, body: pack(parts) }),
+            .DropPhoto(p) => j_let_go(s.env, p),
+            .Stream { id, parts } => {
+                set_live(h, L_STREAM, id)
+                if !parts.is_empty() { post(h.jobs.in_, Letter { kind: J_STREAM, a: id, b: 0, c: 0, body: pack(parts) }) }
+            },
+            .Keep { key, value } => store(s.env, s.prefs, key, value),
+            .Lock { key, value } => store(s.env, s.prefs, key, if value.is_empty() { "" } else { vault_lock(s.env, value) }),
+            .Edit(e, seq) => {
+                let d: f64 = s.scale
+                let b: u64 = (e.size * d * 16.0).to_u64() | (e.kind << 32)
+                let body: Vec<u8> = pack([e.text, e.hint, "${(e.line * d).to_i64()}", "${e.at}", "$seq"])
+                post(h.main.in_, Letter { kind: N_EDIT, a: s.box(e.x, e.y, e.w, e.h), b, c: argb(e.ink) | (argb(e.dim) << 32), body: move body })
+            },
+            .EditMove { x, y, w, h: tall } => post(h.main.in_, letter(N_EDIT_MOVE, s.box(x, y, w, tall), 0, 0)),
+            .Type { text, at, seq } => post(h.main.in_, letter_of(N_TYPE, at.to_u64(), seq, 0, text)),
+            .EditClose => post(h.main.in_, letter(N_EDIT_CLOSE, 0, 0, 0)),
+            .Open(u) => post(h.main.in_, letter_of(N_OPEN, 0, 0, 0, u)),
+            .Copy(t) => post(h.main.in_, letter_of(N_COPY, 0, 0, 0, t)),
+            .Share(t) => post(h.main.in_, letter_of(N_SHARE, 0, 0, 0, t)),
+            .Buzz(k) => post(h.main.in_, letter(N_BUZZ, k, 0, 0)),
+            .Upload { id, parts } => post(h.jobs.in_, Letter { kind: J_UPLOAD, a: id, b: 0, c: 0, body: pack(parts) }),
+            .Gallery(id) => post(h.photos.in_, letter(J_GALLERY, id, 0, 0)),
+            .AskPictures => post(h.main.in_, letter(N_ASK, 0, 0, 0)),
+            .Home => post(h.main.in_, letter(N_HOME, 0, 0, 0)),
+            .Bars(day) => post(h.main.in_, letter(N_BARS, if day { 1 } else { 0 }, 0, 0)),
+            .Log(t) => say_log(h, t),
+        }
+    }
+    let bad: str = j_trouble(s.env)
+    if !bad.is_empty() { say_log(h, "a request: $bad") }
+    j_leave(s.env)
+}
+
+priv fn Shell.box(s: Shell, x: f64, y: f64, w: f64, h: f64) -> u64 {
+    let k: f64 = s.scale
+    pixel(x * k) | (pixel(y * k) << 16) | (pixel(w * k) << 32) | (pixel(h * k) << 48)
+}
+
+priv fn pixel(v: f64) -> u64 { std.num.clamp(v, 0.0, 65000.0).to_u64() }
+
+/// What was kept from the last time.
+priv fn Shell.open(s: Shell, mut a: App) needs { All, std.Unsafe } {
+    let env: u64 = s.env
+    let secret: str = stored(env, s.prefs, "session")
+    // Where the backend is stands in the package: the real one, or a mock to test with.
+    let server: str = j_str(env, j_get(env, s.h.me, c"getString", c"(I)Ljava/lang/String;", [ji(j_num(env, j_get(env, s.h.me, c"getResources", c"()Landroid/content/res/Resources;", [0]), c"getIdentifier",
+        c"(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I", [j_text(env, "server"), j_text(env, "string"), j_text(env, "dev.support.blood")]))]))
+    a.open(server, stored(env, s.prefs, "settings"), if secret.is_empty() { "" } else { vault_open(env, secret) }, stored(env, s.prefs, "drafts"))
+    let v: u64 = j_of(env, c"android/net/http/HttpResponseCache", c"install", c"(Ljava/io/File;J)Landroid/net/http/HttpResponseCache;",
+        [j_make(env, c"java/io/File", c"(Ljava/io/File;Ljava/lang/String;)V", [j_get(env, s.h.me, c"getCacheDir", c"()Ljava/io/File;", [0]), j_text(env, "pictures")]), 60_000_000])
+    let _ = v
+    let _ = j_threw(env)
+}

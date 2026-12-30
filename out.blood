@@ -1,0 +1,36 @@
+/// What the app asks the phone for. `loop.blood` carries it out.
+namespace support
+
+pub enum Out {
+    /// `parts`: method, address, body, then names and values of headers.
+    Http { id: u64, wait_ms: u64, parts: Vec<str> },
+    /// `parts`: method, address, "" or the file itself when `ready`, its name, its type, then headers.
+    File { id: u64, ready: bool, parts: Vec<str> },
+    Photo { id: u64, parts: Vec<str> },
+    DropPhoto(u64),
+    /// Ends the stream before it. No `parts`: and starts no new one.
+    Stream { id: u64, parts: Vec<str> },
+    Keep { key: str, value: str },
+    Lock { key: str, value: str },
+    /// The number goes up with every `Edit` and `Type`. What the text box says comes back with the number
+    /// it last got, so that anything from before is told apart.
+    Edit(EditBox, u64),
+    EditMove { x: f64, y: f64, w: f64, h: f64 },
+    Type { text: str, at: i64, seq: u64 },
+    EditClose,
+    Open(str),
+    Copy(str),
+    Share(str),
+    Buzz(u64),
+    /// `parts`: method, address, where the picture is on the phone, then headers.
+    Upload { id: u64, parts: Vec<str> },
+    /// Lists the phone's newest pictures.
+    Gallery(u64),
+    /// Asks whether the app may see them.
+    AskPictures,
+    Home,
+    Bars(bool),
+    Log(str),
+}
+
+pub struct EditBox { x: f64, y: f64, w: f64, h: f64, size: f64, line: f64, kind: u64, text: str, hint: str, at: i64, ink: u32, dim: u32 }

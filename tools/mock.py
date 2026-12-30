@@ -1,0 +1,524 @@
+#!/usr/bin/env python3
+"""A pretend backend with made-up tickets, for trying the app without touching anything real.
+
+    tools/mock.py [port] [--slow MS] [--sign-in SECONDS]     then: tools/run.sh --mock
+
+It keeps changes in memory, sends live updates, and stands in for Microsoft and Xbox at sign-in.
+--sign-in: how long Microsoft takes to pass on that the code was confirmed.
+"""
+import base64, json, queue, random, re, struct, sys, threading, time, uuid, zlib
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+R = random.Random(7)
+ME = 4
+lock = threading.RLock()
+streams = []
+approved = 0
+
+
+def iso(mins=0):
+    return (datetime.now(timezone.utc) + timedelta(minutes=mins)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def uid():
+    return str(uuid.UUID(int=R.getrandbits(128), version=4))
+
+
+def png(w, h, kind):
+    rows = b""
+    for y in range(h):
+        rows += b"\0" + b"".join(bytes(kind(x / w, y / h)) for x in range(w))
+    def part(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+    return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(rows)) + part(b"IEND", b"")
+
+
+STAFF = [
+    dict(id=4, name="Tester", uuid="00000000-0000-4000-8000-000000000004", permissions=1, away=False, away_until=None, away_note=None, claims=2),
+    dict(id=5, name="Juniper", uuid="00000000-0000-4000-8000-000000000005", permissions=0, away=False, away_until=None, away_note=None, claims=4),
+    dict(id=6, name="Marlow", uuid="00000000-0000-4000-8000-000000000006", permissions=0, away=True, away_until=iso(600), away_note="Exams", claims=0),
+    dict(id=7, name="Okapi", uuid="00000000-0000-4000-8000-000000000007", permissions=0, away=False, away_until=None, away_note=None, claims=1),
+]
+PROJECTS = [
+    dict(id="oneconfig", slug="oneconfig", name="OneConfig", github_repo="Example/OneConfig", release_source="modrinth", release_ref="oneconfig", in_oneclient_bundles=True, mod_ids=["oneconfig"], keywords=["config", "gui"], maintainer_ids=[5], maintainer_names=["Juniper"], archived=False, open_issues=3, filed_today=1, daily_cap=5, agent_mode="send", last_release="1.4.31"),
+    dict(id="polyplus", slug="polyplus", name="PolyPlus", github_repo="Example/PolyPlus", release_source="self", release_ref=None, in_oneclient_bundles=True, mod_ids=["polyplus"], keywords=["cosmetics"], maintainer_ids=[4, 7], maintainer_names=["Tester", "Okapi"], archived=False, open_issues=1, filed_today=0, daily_cap=5, agent_mode="draft", last_release="2.0.4"),
+    dict(id="oneclient", slug="oneclient", name="OneClient", github_repo="Example/OneClient", release_source="oneclient_bundles", release_ref=None, in_oneclient_bundles=False, mod_ids=[], keywords=["launcher"], maintainer_ids=[7], maintainer_names=["Okapi"], archived=False, open_issues=0, filed_today=0, daily_cap=5, agent_mode=None, last_release="1.1.0"),
+]
+PLAYERS = ["Quartzwing", "pebble_ash", "NovaFinch", "Tidewalker", "moss.and.fern", "Zephyrine", "KettleKorn", "Brambleby", "Lumenfall", "saltmarsh", "Ferrisel", "Wickerbasket"]
+SUBJECTS = [
+    ("Game crashes when I open the OneConfig menu", "crash", "oneconfig"), ("Cape doesn't show up in game", "cosmetics_store", "polyplus"),
+    ("FPS drops to 20 after the update", "performance", "oneconfig"), ("How do I move the keystrokes HUD?", "how_to", "oneconfig"),
+    ("Launcher stuck on \"Preparing instance\"", "bug", "oneclient"), ("Bought the wrong cosmetic, can I swap it?", "cosmetics_store", "polyplus"),
+    ("Помогите, игра не запускается", "crash", "oneclient"), ("Can't link my Minecraft account", "account", "polyplus"),
+    ("Settings reset every time I restart", "bug", "oneconfig"), ("Feature idea: per-server HUD layouts", "feature_request", "oneconfig"),
+    ("Black screen with shaders on", "bug", "oneconfig"), ("Emotes don't play for other people", "cosmetics_store", "polyplus"),
+]
+LOG = "\n".join(
+    [f"[12:{i // 60 % 60:02d}:{i % 60:02d}] [Render thread/{'WARN' if i % 17 == 0 else 'INFO'}]: (Minecraft) Loaded chunk section {i} with {i * 7 % 300} quads and {i * 13 % 90} block entities in region r.{i % 9}.{i % 5}" for i in range(2400)]
+    + ["[12:41:02] [Render thread/ERROR]: Unreported exception thrown!", "java.lang.NullPointerException: Cannot invoke \"org.polyfrost.example.Page.draw()\" because \"this.page\" is null",
+       "\tat org.polyfrost.example.ConfigScreen.render(ConfigScreen.java:214)", "\tat net.minecraft.client.Minecraft.runTick(Minecraft.java:1187)", "Caused by: java.lang.IllegalStateException: page was closed twice", "\t... 12 more"]
+)
+files = {}
+tickets = {}
+extra = {}
+
+
+def msg(t, kind, text, mins, name=None, **more):
+    x = extra[t["id"]]
+    m = dict(id=x["seq"], ticket_id=t["id"], author_kind=kind, author_user_id=None, author_name=name, channel=t["source"], content=text, internal=False, to_agent=False, macro_id=None, delivery="sent",
+             draft_state=None, draft_actions=None, awaiting_choice=False, on_discord=t["source"] == "discord", attachment_ids=[], created_at=iso(-mins), queued_at=None, edited_at=None, deleted_at=None)
+    x["seq"] += 1
+    m.update(more)
+    x["messages"].append(m)
+    t["last_activity_at"] = t["updated_at"] = m["created_at"]
+    return m
+
+
+def event(t, kind, mins, actor=None, **data):
+    x = extra[t["id"]]
+    x["events"].append(dict(id=len(x["events"]) + 1, kind=kind, actor_user_id=actor, actor_name=next((s["name"] for s in STAFF if s["id"] == actor), None), data=data, created_at=iso(-mins)))
+
+
+def file(t, m, name, kind, body, ctype):
+    f = dict(id=uid(), message_id=m["id"], kind=kind, storage="stored", file_name=name, content_type=ctype, size_bytes=len(body), redacted=kind != "screenshot", ready=True, gone_at=None, created_at=m["created_at"])
+    files[f["id"]] = (body, ctype)
+    extra[t["id"]]["attachments"].append(f)
+    m["attachment_ids"].append(f["id"])
+    return f
+
+
+def make(i, own, status="open", age=60, assignee=None):
+    s, cat, pr = SUBJECTS[i % len(SUBJECTS)]
+    who = PLAYERS[i % len(PLAYERS)]
+    t = dict(id=uid(), number=500 + i, subject=s, status=status, category=cat, source=["discord", "ingame", "launcher"][i % 3], ownership=own, assignee_id=assignee, assignee_name=next((x["name"] for x in STAFF if x["id"] == assignee), None),
+             contact_id=f"c{i % len(PLAYERS)}", contact_name=who, priority=1 if i % 9 == 0 else 0, tags=["vip"] if i % 7 == 0 else [], language="ru" if "Пом" in s else "en", project_ids=[pr], incident_id=None, resolution=None, resolution_detail=None,
+             suggested_resolution=None, rating=None, escalated_at=None, escalated_to=None, handover_requests=[], snoozed_until=None, agent_paused_until=None, up_for_grabs_since=iso(-age) if own == "up_for_grabs" else None, unreachable=False, solving=False,
+             previous_ticket_id=None, created_at=iso(-age - 30), updated_at=iso(-age), first_response_at=None, resolved_at=None, closed_at=None, handoff_reason=None, last_activity_at=iso(-age), last_agent_action=None, unread=i % 4 == 0,
+             owned_at=iso(-age) if assignee else None, owner_last_reply_at=None, releases_at=None, player_says_solved=False, draft_ready=False, info_gathering=False, contact_uuid=f"00000000-0000-4000-8000-{i % len(PLAYERS) + 100:012d}", agent_typing=False)
+    extra[t["id"]] = dict(seq=i * 100 + 1, messages=[], events=[], attachments=[], requests=[], release_watches=[], issues=[], test_builds=[], link_approvals=[], watching=i % 5 == 0)
+    tickets[t["id"]] = t
+    event(t, "created", age + 30)
+    m = msg(t, "contact", s + ". It started yesterday and I already tried restarting twice.", age + 29, who)
+    if i % 3 == 0:
+        file(t, m, "latest.log", "log", LOG.encode(), "text/plain")
+    if i % 4 == 0:
+        file(t, m, "screenshot.png", "screenshot", png(320, 180, lambda x, y: (int(40 + 90 * x), int(70 + 100 * y), int(140 + 60 * (1 - x)))), "image/png")
+    return t
+
+
+def fill():
+    for i in range(5):
+        t = make(i, "up_for_grabs", age=[40, 300, 1700, 12, 95][i])
+        t["handoff_reason"] = [None, "upset", "requested_human", None, "cannot_solve"][i]
+        msg(t, "agent", "Hey! Thanks for the details. Could you send your **latest.log**? You'll find it in `.minecraft/logs`.", 20, "Frost")
+        msg(t, "contact", "sent it, please can a person look", 10, t["contact_name"])
+    for i in range(5, 8):
+        t = make(i, "claimed", age=[2000, 90, 20][i - 5], assignee=ME)
+        event(t, "claim", 80, ME)
+        msg(t, "staff", "Hi, I'm looking into this now. Which version are you on?\n\n1. Open the launcher\n2. Look at the bottom left", 70, "Tester", author_user_id=ME)
+        msg(t, "staff", "They had the same thing in October, see #412", 65, "Juniper", author_user_id=5, internal=True)
+        event(t, "category", 64, 5, **{"from": "other", "to": t["category"]})
+        event(t, "priority", 64, 5, **{"from": 0, "to": 1})
+        msg(t, "contact", "1.21.4 with Fabric. Here is a link https://example.org/logs/abc and it says `NullPointerException`", 15, t["contact_name"])
+    for i in range(8, 13):
+        t = make(i, "agent", age=[6, 30, 55, 200, 3][i - 8])
+        msg(t, "agent", "Thanks for reaching out! Let me check that for you.\n\n- First, close the game\n- Then start it again from OneClient", 5, "Frost")
+        t["last_agent_action"] = "Asked for a log"
+        if i == 8:
+            t["draft_ready"] = True
+            msg(t, "agent", "That was a bug in 1.4.30 and it's fixed in **1.4.31**. Update and your settings will stay.", 2, "Frost", internal=True, draft_state="pending", draft_actions=dict(actions=[dict(kind="update", fields=dict(status="resolved", resolution="fixed"))], events=[]))
+        if i == 9:
+            a = dict(id=uid(), ticket_id=t["id"], message_id=1, url="https://example.net/guide/shaders?ref=support", host="example.net", link_text="this guide", text_names_other_site=False, status="open", reason="It explains the setting they asked about.", decided_by=None, always_allow=False, created_at=iso(-4), expires_at=iso(26), decided_at=None)
+            extra[t["id"]]["link_approvals"].append(a)
+        if i == 12:
+            t["agent_typing"] = True
+            extra[t["id"]]["agent_turn_started_at"] = iso(-0.4)
+    for i in range(13, 17):
+        t = make(i, "claimed", status=["pending", "on_hold", "resolved", "open"][i - 13], age=600 * (i - 12), assignee=5)
+        if i == 16:
+            t["escalated_at"] = iso(-300)
+            t["escalated_to"] = dict(id=ME, name="Tester")
+            t["ownership"] = "claimed"
+        if t["status"] == "resolved":
+            t["resolution"] = "answered"
+    for i in range(17, 75):
+        make(i, "claimed", status="resolved", age=1000 + i * 90, assignee=5 + i % 3)["resolution"] = "fixed"
+
+
+fill()
+MACROS = [dict(id=uid(), name=n, body=b, category=c, actions=a, triage=False, kb_url=None, owner_id=None, reviewed_at=None, stale=False, created_by=4, updated_at=iso(-9000), uses=u) for n, b, c, a, u in [
+    ("Ask for the log", "Hey {{player}}, could you send your latest.log? It's in `.minecraft/logs`.", "crash", {}, 210), ("Update OneConfig", "Please update OneConfig to the newest version and try again.", "bug", {"resolution": "fixed"}, 90),
+    ("Cape not showing", "Capes take up to 10 minutes. Restart the game once and it should be there.", "cosmetics_store", {}, 44), ("Third-party mod", "This comes from another mod. Remove it and see if it still happens.", "crash", {"resolution": "third_party_mod"}, 31)]]
+RULES = [dict(id=uid(), name="Cape questions", enabled=True, match=dict(keywords=["cape"], categories=["cosmetics_store"], first_message_only=True), set=dict(tags=["cape"]), macro_id=MACROS[2]["id"], mode="suggest", hits=52, accepted=40, low_accept_rate=False, updated_at=iso(-4000)),
+         dict(id=uid(), name="Crash log request", enabled=False, match=dict(categories=["crash"], first_message_only=True), set=dict(requests=["latest_log"]), macro_id=MACROS[0]["id"], mode="auto_reply", hits=9, accepted=1, low_accept_rate=True, updated_at=iso(-8000))]
+INCIDENTS = [dict(id=uid(), title="Capes load slowly", project_id="polyplus", status="active", show_banner=True, outage=False, status_url=None, public_message="Capes can take a few minutes right now. We're on it.", fix_message=None, match=dict(keywords=["cape"], first_message_only=True), github_issue_url=None, fixed_in_version=None, fixed_mod_id=None, created_by=5, created_by_name="Juniper", created_at=iso(-240), fixed_at=None, ticket_count=6, unresolved_count=4, unread_count=1, hourly=[0, 1, 0, 2, 3, 1, 0, 0]),
+             dict(id=uid(), title="Login servers were down", project_id="oneclient", status="closed", show_banner=False, outage=True, status_url=None, public_message="Logging in failed for an hour.", fix_message="It works again.", match=dict(first_message_only=True), github_issue_url=None, fixed_in_version=None, fixed_mod_id=None, created_by=4, created_by_name="Tester", created_at=iso(-9000), fixed_at=iso(-8900), ticket_count=21, unresolved_count=0, unread_count=0, hourly=[])]
+ISSUES = [dict(id=uid(), project_id="oneconfig", repo="Example/OneConfig", number=231, url="https://github.com/Example/OneConfig/issues/231", title="Crash when a page is closed twice", state="open", draft_reason=None, fields=dict(title="Crash when a page is closed twice", summary="The menu crashes.", steps=["Open the menu", "Close it twice"], expected="It closes", actual="It crashes", versions="1.4.31", logs=None), created_at=iso(-3000), filed_at=iso(-3000), ticket_count=4, ticket_ids=[], ticket_numbers=[500, 506]),
+          dict(id=uid(), project_id="polyplus", repo="Example/PolyPlus", number=None, url=None, title="Emotes only play for the owner", state="draft", draft_reason="mode", fields=dict(title="Emotes only play for the owner", summary="Others don't see emotes.", steps=["Play an emote"], expected="Others see it", actual="They don't", versions="2.0.4", logs=None), created_at=iso(-500), filed_at=None, ticket_count=2, ticket_ids=[], ticket_numbers=[511])]
+CRASHES = [dict(fingerprint="f%02d" % i, project_id="oneconfig", exception=e, top_frame=f, frames=[f, "net.minecraft.client.Minecraft.runTick"], tickets_7d=9 - i * 3, tickets_30d=20 - i * 5, players=12 - i * 2, versions=dict(project={"1.4.31": 9, "1.4.30": 4}, minecraft={"1.21.4": 10}), first_seen_at=iso(-20000), last_seen_at=iso(-40 * (i + 1)), issue=dict(id=ISSUES[0]["id"], repo="Example/OneConfig", number=231, title=ISSUES[0]["title"], state="open", url=ISSUES[0]["url"]) if i == 0 else None, ignored_at=None, tickets_since_ignored=0, came_back=False, newest_ticket_id=None) for i, (e, f) in enumerate([("java.lang.NullPointerException", "org.polyfrost.example.ConfigScreen.render"), ("java.lang.OutOfMemoryError", "org.polyfrost.example.Texture.upload"), ("java.util.ConcurrentModificationException", "org.polyfrost.example.Hud.tick")])]
+BUILDS = [dict(id=uid(), ticket_id=None, ticket_number=505 + i, contact_name=n, project_id="oneconfig", project_name="OneConfig", label=f"OneConfig 1.4.32 try {i + 1}", file_name="oneconfig-1.4.32-test.jar", sha256="0" * 64, size_bytes=4200000, uploaded_by=5, uploaded_by_name="Juniper", target_version="1.4.32", mod_id=None, bad=False, bad_reason=None, released_at=None, created_at=iso(-300 * (i + 1)), expires_at=iso(20000), sent_at=iso(-299), results=r, installs=[dict(contact_id="c", contact_name=n, instance_id=None, action="installed", reason=None, updated_at=iso(-200))])
+          for i, (n, r) in enumerate([("Zephyrine", None), ("KettleKorn", dict(fixed=1, still_broken=0, new_problem=0, no_answer=0)), ("Brambleby", dict(fixed=0, still_broken=1, new_problem=0, no_answer=0))])]
+ARTICLES = [dict(id=uid(), path=f"docs/{t.lower().replace(' ', '-')}.md", title=t, category=c, keywords=[], url="https://example.org/docs", last_commit_at=iso(-90000), confirmed_by=5, confirmed_at=iso(a), fresh=a > -100000) for t, c, a in [("Install OneConfig", "how_to", -5000), ("Link your account", "account", -300000), ("Move the HUD", "how_to", -9000)]]
+GRANTS = [dict(id="g1", client=dict(id="c1", name="Example desktop client", uri=None), scope="support", limits=dict(read_only=True, areas=["tickets", "macros"]), created_at=iso(-9000), last_used_at=iso(-60)), dict(id="g2", client=dict(id="c2", name="Example script", uri=None), scope="support", limits=None, created_at=iso(-90000), last_used_at=iso(-6000))]
+NOTIFY = dict(new_ticket=dict(enabled=True, projects=[]), owner_reply=True, assigned=True, mention=True, escalation=True, release_warning=True, overdue=False, delivery_failed=True, alert=False, test_build_result=True, issue_alert=False, admin_alert=False)
+STATUS = dict(away_until=None, away_note=None)
+AGENT = dict(enabled=True, mode="draft", categories={"crash": "send", "appeal": "off"}, category_modes={"crash": "send", "appeal": "off"}, project_modes={}, projects={}, caps=dict(replies_per_ticket=12, ownership_days=3, turns_per_contact_per_day=30, turns_per_hour=200, linked_first_percent=20), budgets=dict(turn_tokens=60000, turn_log_bytes=200000, ticket_tokens=400000, ticket_log_bytes=900000), pause_minutes=30, link_approval_timeout_minutes=30, queue_max_per_contact=3, watchdog_minutes=6, error_trip=5, pacing=dict(step1=50, step2=75, step3=90), link_allowlist=["polyfrost.org", "modrinth.com"], shared_hosts=["pastebin.com"], human_only_keywords=["refund"], money_patterns=[], secret_patterns=[], screening=dict(jailbreak_list=[], cutoff_flags=3, cutoff_window_days=7, cutoff_days=3), key_pool=[], overflow=False, persona_test=False, pacing_step=0, spend_today_usd=3.42, budget_today_usd=20)
+images = {}
+
+
+def summary(t):
+    return t
+
+
+def detail(t):
+    x = extra[t["id"]]
+    v = dict(t)
+    v.update(view="full", can_manage=True, can_note=True, client_info=dict(source="game", mc_version="1.21.4", loader="fabric", polyplus_version="2.0.4", os="Windows 11", arch="x86_64", java="21.0.3", renderer="opengl", gpu_vendor="Example", gpu_model="GX 4070", allocated_ram_mb=4096, system_ram_mb=16384, launcher="OneClient", polyfrost_mods=[dict(id="oneconfig", version="1.4.30"), dict(id="polyplus", version="2.0.4")], third_party_mod_count=23),
+             log_summary=dict(kind="game_log", attachment_id=x["attachments"][0]["id"], file_name="latest.log", exception=dict(type="java.lang.NullPointerException", message="Cannot invoke \"Page.draw()\" because \"this.page\" is null", at="org.polyfrost.example.ConfigScreen.render"), suspected=dict(id="krypton", name="Krypton", version="0.2.8"), signatures=["config-double-close"], fingerprint="f00", mods=dict(player_added=[dict(id=a) for a in ["sodium", "krypton", "iris", "modmenu"]])) if x["attachments"] and x["attachments"][0]["kind"] == "log" else None,
+             agent_notes="Player is on 1.4.30, the fix is in 1.4.31." if t["ownership"] != "agent" else None, persona="Frost", ai_disclosed=True,
+             contact=dict(id=t["contact_id"], display_name=t["contact_name"], discord_user_id="100000000000000%03d" % (t["number"] % 100), linked=t["number"] % 2 == 0, blocked_until=None, block_reason=None, created_at=iso(-90000), discord_username=t["contact_name"].lower(), guild_joined_at=iso(-400000)),
+             user=dict(id=t["number"], uuid=t["contact_uuid"], username=t["contact_name"], created_at=iso(-80000), first_login_at=iso(-80000), blacklisted=False) if t["number"] % 2 == 0 else None)
+    v.update({k: x[k] for k in x if k != "seq"})
+    return v
+
+
+def tell(name, **data):
+    with lock:
+        for q in list(streams):
+            q.put((name, data))
+
+
+def feed():
+    out = []
+    for t in tickets.values():
+        r = []
+        if t["ownership"] == "up_for_grabs" and t["status"] == "open": r.append("up_for_grabs")
+        if t["draft_ready"]: r.append("draft_ready")
+        if t["escalated_at"]: r.append("escalated")
+        ap = next((a for a in extra[t["id"]]["link_approvals"] if a["status"] == "open"), None)
+        if ap: r.append("link_approval")
+        if r:
+            since = t["up_for_grabs_since"] or t["last_activity_at"]
+            hours = (time.time() - datetime.fromisoformat(since.replace("Z", "+00:00")).timestamp()) / 3600
+            out.append(dict(kind="ticket", ticket=dict(summary=t, reasons=r, waiting_since=since, overdue=dict(hours=int(hours), label=f"Waiting {int(hours)} h") if hours > 4 and t["ownership"] == "up_for_grabs" else None, link_approval_id=ap and ap["id"], draft_message_id=None, flag=None, asked=None, entered_at=since, at=since)))
+    out.append(dict(kind="alert", alert=dict(id="a1", kind="agent_cap_paused", data=dict(cause="hourly_cap", turns_last_hour=200, cap=200, handed_off=3), created_at=iso(-22), resolved_at=None)))
+    return out
+
+
+class H(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        if "-v" in sys.argv: super().log_message(*a)
+
+    def send(self, v=None, status=200, raw=None, ctype="application/json", heads=()):
+        b = raw if raw is not None else (b"" if v is None else json.dumps(v).encode())
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(b)))
+        for k, x in heads: self.send_header(k, x)
+        self.end_headers()
+        self.wfile.write(b)
+
+    def fail(self, status, code, message=""):
+        self.send(dict(error=code, message=message), status)
+
+    def do(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(n) if n else b""
+        u = urlparse(self.path)
+        q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        try: body = json.loads(raw) if raw[:1] in b"{[" and raw else {}
+        except ValueError: body = {}
+        if SLOW: time.sleep(SLOW / 1000)
+        print(self.command, self.path[:150], raw[:300].decode("utf8", "replace") if raw[:1] == b"{" else f"({n} bytes)" if n else "", flush=True)
+        if u.path.startswith("/other/"): return self.other(u.path, raw)
+        if u.path == "/v1/dashboard/login": return self.send(dict(ok=True), heads=[("Set-Cookie", "__Host-plus_session=mock; Path=/; Max-Age=43200; Secure; HttpOnly")])
+        if u.path == "/v1/dashboard/logout": return self.send(status=204)
+        if self.headers.get("Authorization") != "Bearer mock": return self.fail(401, "unauthorized")
+        if u.path == "/v1/me": return self.send(dict(uuid=STAFF[0]["uuid"], username="Tester", permissions="1"))
+        if u.path == "/v1/oauth/grants": return self.send(GRANTS)
+        if u.path.startswith("/v1/oauth/grants/"):
+            GRANTS[:] = [g for g in GRANTS if g["id"] != u.path.rsplit("/", 1)[1]]
+            return self.send(status=204)
+        p = u.path.removeprefix("/v1/admin/support")
+        if p == "/events": return self.events()
+        with lock: self.route(self.command, p, q, body, raw)
+
+    do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = do
+
+    def other(self, path, raw):
+        global approved
+        if path.endswith("/devicecode"):
+            approved = 0
+            return self.send(dict(device_code="d", user_code="MOCK1234", verification_uri=f"http://{self.headers['Host']}/other/www.microsoft.com/link", interval=5, expires_in=900))
+        if path.endswith("/link"):
+            return self.page("<h1>Mock Microsoft</h1><form action='/other/www.microsoft.com/done'><input name=code autofocus placeholder='Enter code'><button>Allow access</button></form>")
+        if path.endswith("/done"):
+            if parse_qs(urlparse(self.path).query).get("code") != ["MOCK1234"]: return self.page("<h1>That code is wrong</h1>")
+            approved = time.time() + WAIT
+            return self.page("<h1>You're all set</h1><p>Go back to the app.")
+        if path.endswith("/token"):
+            if not approved or time.time() < approved: return self.send(dict(error="authorization_pending"), status=400)
+            return self.send(dict(access_token="ms"))
+        if path.endswith("/authenticate"): return self.send(dict(Token="xbl", DisplayClaims=dict(xui=[dict(uhs="1")])))
+        if path.endswith("/xsts/authorize"): return self.send(dict(Token="xsts", DisplayClaims=dict(xui=[dict(uhs="1")])))
+        self.fail(404, "not_found")
+
+    def page(self, body):
+        self.send(raw=f"<!doctype html><meta name=viewport content='width=device-width'>{body}".encode(), ctype="text/html; charset=utf-8")
+
+    def events(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        me = queue.Queue()
+        with lock: streams.append(me)
+        try:
+            self.wfile.write(b": hello\n\n"); self.wfile.flush()
+            while True:
+                try:
+                    name, data = me.get(timeout=15)
+                    self.wfile.write(f"event: {name}\ndata: {json.dumps(data)}\n\n".encode())
+                except queue.Empty: self.wfile.write(b": still here\n\n")
+                self.wfile.flush()
+        except OSError: pass
+        finally:
+            with lock: streams.remove(me)
+            self.close_connection = True
+
+    def route(self, m, p, q, b, raw):
+        get = m == "GET"
+        if p == "/tickets": return self.list(q)
+        if x := re.fullmatch(r"/tickets/([^/]+)(/.*)?", p):
+            t = tickets.get(x[1])
+            return self.ticket(m, t, x[2] or "", b, raw) if t else self.fail(404, "not_found")
+        if x := re.fullmatch(r"/attachments/([^/]+)/content", p):
+            f = files.get(x[1])
+            return self.send(raw=f[0], ctype=f[1]) if f else self.fail(410, "gone")
+        if p == "/feed": return self.send(dict(items=feed()))
+        if p == "/me/status":
+            if not get:
+                for k in ("away_until", "away_note"):
+                    if k in b: STATUS[k] = b[k]
+                if "notify" in b: NOTIFY.update(b["notify"])
+            return self.send(dict(user_id=ME, max_claims=10, claims=sum(t["assignee_id"] == ME and t["status"] == "open" for t in tickets.values()), notify=NOTIFY, push=dict(configured=True, public_key=None, subscriptions=1), **STATUS))
+        if p == "/me/public-name":
+            if not get: STATUS_NAME[0] = b.get("public_name")
+            return self.send(dict(public_name=STATUS_NAME[0], account_name="Tester"))
+        if p == "/staff": return self.send(STAFF)
+        if p == "/projects": return self.send(PROJECTS)
+        if p == "/macros":
+            if not get:
+                MACROS.append(dict(MACROS[0], id=uid(), uses=0, updated_at=iso(), actions={}, **{k: v for k, v in b.items() if k not in ("id",)}) if False else {**MACROS[0], **b, "id": uid(), "uses": 0, "updated_at": iso()})
+                return self.send(MACROS[-1])
+            return self.send(MACROS)
+        if x := re.fullmatch(r"/macros/([^/]+)(/render)?", p):
+            i = next((i for i, a in enumerate(MACROS) if a["id"] == x[1]), None)
+            if i is None: return self.fail(404, "not_found")
+            if x[2]: return self.send(dict(content=MACROS[i]["body"].replace("{{player}}", tickets[q["ticket_id"]]["contact_name"])))
+            if m == "DELETE": MACROS.pop(i); return self.send(status=204)
+            if not get: MACROS[i].update({k: v for k, v in b.items() if k != "reviewed"}); MACROS[i]["stale"] = False
+            return self.send(MACROS[i])
+        if p == "/rules":
+            if not get: RULES.append({**RULES[0], **b, "id": uid(), "hits": 0, "accepted": 0}); return self.send(RULES[-1])
+            return self.send(RULES)
+        if x := p != "/rules/test" and re.fullmatch(r"/rules/([^/]+)", p):
+            i = next((i for i, a in enumerate(RULES) if a["id"] == x[1]), None)
+            if i is None: return self.fail(404, "not_found")
+            if m == "DELETE": RULES.pop(i); return self.send(status=204)
+            RULES[i].update(b); return self.send(RULES[i])
+        if p == "/incidents":
+            if not get:
+                b.pop("ticket_ids", None)
+                INCIDENTS.insert(0, {**INCIDENTS[0], "id": uid(), "status": "active", "created_at": iso(), "ticket_count": 0, "unresolved_count": 0, "unread_count": 0, "hourly": [], "outage": False, "show_banner": False, **b}); return self.send(INCIDENTS[0])
+            return self.send(dict(items=[a for a in INCIDENTS if q.get("status") in (None, a["status"])], next=None))
+        if x := re.fullmatch(r"/incidents/([^/]+)(/.*)?", p):
+            a = next((a for a in INCIDENTS if a["id"] == x[1]), None)
+            if not a: return self.fail(404, "not_found")
+            if x[2] == "/fix": a.update(status="fixed", fix_message=b.get("fix_message"), fixed_in_version=b.get("version"), fixed_at=iso())
+            elif not get and not x[2]: a.update(b)
+            return self.send({**a, "tickets": list(tickets.values())[:4]})
+        if p == "/issues": return self.send(dict(items=[a for a in ISSUES if q.get("state") in (None, a["state"])], next=None))
+        if x := re.fullmatch(r"/issues/([^/]+)(/.*)?", p):
+            a = next((a for a in ISSUES if a["id"] == x[1]), None)
+            if not a: return self.fail(404, "not_found")
+            if m == "DELETE" and not x[2]: ISSUES.remove(a); return self.send(status=204)
+            if x[2] == "/file": a.update(state="open", number=240, url="https://github.com/Example/PolyPlus/issues/240", filed_at=iso())
+            elif not get and "fields" in b: a["fields"] = b["fields"]; a["title"] = b["fields"]["title"]
+            return self.send(a)
+        if p == "/crashes": return self.send(dict(items=[c for c in CRASHES if q.get("issue") in (None, "ignored" if c["ignored_at"] else "linked" if c["issue"] else "none")], next_cursor=None, counts=dict(all=3, no_issue=2, linked=1, ignored=0)))
+        if x := re.fullmatch(r"/crashes/([^/]+)(/.*)?", p):
+            c = next((c for c in CRASHES if c["fingerprint"] == x[1]), None)
+            if not c: return self.fail(404, "not_found")
+            if x[2] == "/ignore": c["ignored_at"] = iso() if m == "PUT" else None
+            return self.send(dict(item=c, newest_tickets=list(tickets.values())[:3]))
+        if p == "/needs-you": return self.send([dict(id="n1", kind="fixed_version", issue_id=ISSUES[0]["id"], ticket_id=None, project_id="oneconfig", incident_id=None, asked_at=iso(-90), issue=ISSUES[0], suggested_version="1.4.32")])
+        if p == "/reviews": return self.send(dict(items=[dict(id="r1", ticket_id=list(tickets)[8], number=508, subject="Settings reset every time I restart", category="bug", message_id=801, message_content="That was a bug in 1.4.30 and it's fixed in **1.4.31**.", source="flag", flag_kind="wrong", note="It isn't fixed there.", created_by=5, created_by_name="Juniper", verdict=None, fix_note=None, reviewed_by=None, created_at=iso(-60), reviewed_at=None)], total=1, next_cursor=None))
+        if p.startswith("/reviews/"): return self.send(dict(ok=True))
+        if p == "/link-approvals": return self.send([a for x in extra.values() for a in x["link_approvals"] if a["status"] == "open"])
+        if x := re.fullmatch(r"/link-approvals/([^/]+)", p):
+            for y in extra.values():
+                for a in y["link_approvals"]:
+                    if a["id"] == x[1]: a["status"] = "denied" if b.get("decision") == "deny" else "approved"
+            return self.send(dict(ok=True))
+        if p == "/rules/test":
+            hit = [t for t in tickets.values() if any(k in t["subject"].lower() for k in b["match"].get("keywords", []))]
+            return self.send(dict(checked=75, with_log=3, matched=len(hit), staff_sent=1, missed=0, tickets=[dict(id=t["id"], number=t["number"], subject=t["subject"], category=t["category"], created_at=t["created_at"]) for t in hit[:10]], logs_read=3, logs_skipped=0, logs_unread=0, inconclusive=0, slow_logs=0, slowest_log_ms=None, slowest_ticket_number=None, timed_out=False))
+        if p == "/agent/status": return self.send(dict(turns_this_hour=31, spend_today_usd=4.217, budget_today_usd=12.5, pacing_step=1, tickets_owned=5, waiting_on_support=2, other_owned=0, at_reply_cap_this_week=3, quality=dict(crash=dict(thumbs_down=0.04, flags=0.012, reopens=0.08, harmful=0), bug=None), key_pool=[dict(organization="Example one", key_ref="a", grant_day=3, empty_until=None), dict(organization="Example two", key_ref="b", grant_day=17, empty_until=iso(900))], pool_alerts={}, legal_check_confirmed=True))
+        if p == "/kb/articles": return self.send(dict(fresh_since=iso(-100000), articles=ARTICLES))
+        if p == "/release-notes": return self.send([dict(id=f"r{i}", project_id="oneconfig", version=f"1.4.3{1 - i}", released_at=iso(-9000 * (i + 1)), body="## Fixed\n\n- The menu no longer crashes when it's closed **twice**\n- Capes load faster", source_url=None, fetched_at=iso(-100)) for i in range(2)])
+        if p == "/pointer/settings": return self.send(dict(mode="shadow", channels=[dict(kind="channel", id="1"), dict(kind="category", id="2")], skip_roles=["9"], staff_roles=["8"], log_bots=[], cooldown_hours=6))
+        if p == "/discord/server": return self.send(dict(channels=[dict(id="1", name="help", kind="text", parent_id="2", everyone_can_view=True), dict(id="2", name="Community", kind="category", parent_id=None, everyone_can_view=True)], roles=[dict(id="8", name="Staff"), dict(id="9", name="Muted")]))
+        if p == "/panel": return self.send(dict(channel_id="1", title="Need help?", fields=[dict(name="Before you ask", value="Look at the pinned messages first.")], footer="Example", emoji=None))
+        if p.startswith("/test-builds/"):
+            x = next(a for a in BUILDS if a["id"] == p.rsplit("/", 1)[1]); x.update(b); return self.send(x)
+        if p == "/test-builds":
+            for i, x in enumerate(BUILDS): x["ticket_id"] = list(tickets)[5 + i]
+            return self.send([x for x in BUILDS if not q.get("outstanding") or not x["results"]])
+        if p == "/test-builds": return self.send(dict(items=BUILDS, next=None))
+        if p == "/stats": return self.send(dict(**{"from": iso(-43200), "to": iso()}, open_count=18, created=342, first_reply_secs=dict(median=1260, p90=14400), resolution_median_secs=50400, by_category=[dict(category=c, count=n) for c, n in [("crash", 120), ("bug", 82), ("how_to", 61), ("cosmetics_store", 44), ("other", 35)]], by_project=[dict(project_id=a["id"], name=a["name"], count=n) for a, n in zip(PROJECTS, (190, 96, 56))], by_resolution=[dict(resolution=r, count=n) for r, n in [("fixed", 150), ("answered", 88), ("no_reply", 40)]], rules=[], agent=dict(resolved_share=0.41, handoffs_by_reason=[dict(reason="requested_human", count=31), dict(reason="upset", count=9)], first_reply_secs=dict(median=48, p90=130), reopen_rate=0.06, thumbs_down_rate=0.03, flag_rate=0.02, cost_per_day=[dict(day=iso(-1440 * (13 - i))[:10], cost_usd=2 + (i * 7 % 5) * 0.8) for i in range(14)], cost_per_resolved=0.21, kb_gaps=7)))
+        if p == "/agent/settings":
+            if not get:
+                for k, v in b.items():
+                    if isinstance(v, dict): AGENT[k] = {a: c for a, c in {**AGENT.get(k, {}), **v}.items() if c is not None}
+                    else: AGENT[k] = v
+            return self.send(AGENT)
+        if p == "/agent/kb-gaps": return self.send([dict(topic="Shaders", count=4, questions=[dict(ticket_id=None, number=510, question="Which shaders work with OneConfig?", created_at=iso(-600))])])
+        if p == "/agent/incident-candidates": return self.send([dict(id="k1", summary="Three players can't log in to the launcher", ticket_ids=list(tickets)[:3], numbers=[500, 501, 502], created_at=iso(-30))])
+        if p == "/settings/history": return self.send(dict(items=[dict(id=1, key="support.agent.mode", before="shadow", after="draft", actor_user_id=5, actor_name="Juniper", data=dict(reason="Ready to try drafts"), created_at=iso(-3000))], next=None))
+        if x := re.fullmatch(r"/contacts/([^/]+)/(.*)", p): return self.send([] if x[2] == "exports" and get else dict(ok=True))
+        if get: return self.fail(404, "", "")
+        self.send(dict(ok=True))
+
+    def list(self, q):
+        own, st = q.get("ownership"), q.get("status", "").split(",") if q.get("status") else None
+        out = []
+        for t in tickets.values():
+            if own == "mine" and (t["assignee_id"] != ME or t["status"] in ("resolved", "closed")): continue
+            if own == "escalated" and not t["escalated_at"]: continue
+            if own not in (None, "mine", "escalated") and t["ownership"] != own: continue
+            if own == "up_for_grabs" and t["status"] in ("resolved", "closed"): continue
+            if st and t["status"] not in st: continue
+            if q.get("watching") and not extra[t["id"]]["watching"]: continue
+            if q.get("category") and t["category"] != q["category"]: continue
+            if q.get("source") and t["source"] != q["source"]: continue
+            w = q.get("q", "").lower().lstrip("#")
+            if w and w not in t["subject"].lower() and w not in t["contact_name"].lower() and w != str(t["number"]): continue
+            out.append(t)
+        out.sort(key=lambda t: t["last_activity_at"], reverse=True)
+        at = int(q.get("cursor") or 0)
+        self.send(dict(items=out[at:at + 25], next=str(at + 25) if len(out) > at + 25 else None))
+
+    def ticket(self, m, t, part, b, raw):
+        x = extra[t["id"]]
+        if m == "GET" and part == "": return self.send(detail(t))
+        if part == "/suggestions": return self.send([dict(rule_id=RULES[0]["id"], rule_name="Cape questions", macro_id=MACROS[2]["id"], macro_name="Cape not showing", content=MACROS[2]["body"], resolves=False, suggested_at=iso())] if "Cape" in t["subject"] else [])
+        if part == "/images":
+            if b"\r\n\r\n" not in raw or not raw.rstrip().endswith(b"--"): return self.fail(422, "wrong_type")
+            i = uid(); images[i] = raw.split(b"\r\n\r\n", 1)[1].rsplit(b"\r\n--", 1)[0]
+            print("  picture of", len(images[i]), "bytes, starts", images[i][:4], flush=True)
+            return self.send(dict(id=i, file_name="picture.jpg", content_type="image/jpeg", size_bytes=len(images[i])))
+        if part == "/messages":
+            if "fail" in b["content"]: return self.fail(500, "server_error")
+            claimed = t["ownership"] == "up_for_grabs" and not b["internal"] and not b.get("as_helper") and not b.get("triage")
+            if t["ownership"] == "agent" and not b["internal"]: return self.fail(409, "agent_owner")
+            if claimed: t.update(ownership="claimed", assignee_id=ME, assignee_name="Tester", owned_at=iso()); event(t, "claim", 0, ME)
+            n = msg(t, "staff", b["content"], 0, "Tester", author_user_id=ME, internal=b["internal"], to_agent=bool(b.get("to_agent")), macro_id=b.get("macro_id"))
+            for i in b.get("image_ids", []): file(t, n, "picture.jpg", "screenshot", images[i], "image/jpeg")
+            if not b["internal"]:
+                t["owner_last_reply_at"] = iso(); t["status"] = "pending" if t["status"] == "open" else t["status"]
+                if "ping" in b["content"]:
+                    def later():
+                        time.sleep(2)
+                        with lock: msg(t, "contact", "pong, that worked!", 0, t["contact_name"]); t["status"] = "open"
+                        tell("message", ticket_id=t["id"])
+                    threading.Thread(target=later, daemon=True).start()
+            tell("message", ticket_id=t["id"])
+            return self.send(dict(message=n, attachments=[], claimed=claimed))
+        if part == "/claim":
+            if m == "DELETE": t.update(ownership="up_for_grabs", assignee_id=None, assignee_name=None, up_for_grabs_since=iso()); event(t, "release", 0, ME)
+            elif t["number"] == 503: return self.send(dict(error="already_claimed", owner_name="Juniper"), 409)
+            else: t.update(ownership="claimed", assignee_id=ME, assignee_name="Tester", owned_at=iso()); event(t, "claim", 0, ME)
+        elif part == "/takeover": t.update(ownership="claimed", assignee_id=ME, assignee_name="Tester", owned_at=iso(), draft_ready=False, agent_typing=False); event(t, "takeover", 0, ME)
+        elif part == "/hand-back": t.update(ownership="agent", assignee_id=None, assignee_name=None); event(t, "hand_back", 0, ME)
+        elif part == "/agent-pause": t["agent_paused_until"] = None if m == "DELETE" else iso(30)
+        elif part == "/watch": x["watching"] = m == "PUT"
+        elif part == "/escalate": t["escalated_at"] = None if m == "DELETE" else iso(); event(t, "escalate", 0, ME, note=b.get("note"))
+        elif part == "/requests":
+            for k in b["kinds"]: x["requests"].append(dict(id=uid(), ticket_id=t["id"], kind=k, status="open", requested_by=ME, agent=False, attachment_id=None, spark_url=None, created_at=iso(), fulfilled_at=None))
+        elif part.startswith("/requests/"): x["requests"] = [r for r in x["requests"] if r["id"] != part[10:]]
+        elif part.startswith("/drafts/"):
+            t["draft_ready"] = False
+            for g in x["messages"]:
+                if str(g["id"]) == part.split("/")[2]: g.update(draft_state="sent", internal=False)
+        elif part.startswith("/messages/"):
+            for g in x["messages"]:
+                if str(g["id"]) == part.split("/")[2]:
+                    if m == "DELETE": g["deleted_at"] = iso()
+                    else: g.update(content=b["content"], edited_at=iso())
+        elif part == "/split":
+            n = make(len(tickets), "claimed", age=1, assignee=ME); n["subject"] = b.get("subject") or "Moved messages"
+            tell("ticket_created", ticket_id=n["id"]); return self.send(n)
+        elif part == "":
+            for k, v in b.items():
+                if k == "assignee_id": t.update(ownership="claimed" if v == ME else "assigned", assignee_id=v, assignee_name=next(s["name"] for s in STAFF if s["id"] == v)); event(t, "assign", 0, ME, to=v)
+                elif k == "snoozed_until": t[k] = v; t["status"] = "on_hold" if v else "open"; event(t, "snooze", 0, ME, action="set" if v else "ended", until=v, release=None)
+                elif k != "expected": event(t, k, 0, ME, **{"from": t.get(k), "to": v}); t[k] = v
+        tell("ticket_updated", ticket_id=t["id"])
+        self.send(t)
+
+
+STATUS_NAME = ["Tester"]
+WAIT = int(sys.argv[sys.argv.index("--sign-in") + 1]) if "--sign-in" in sys.argv else 0
+SLOW = int(sys.argv[sys.argv.index("--slow") + 1]) if "--slow" in sys.argv else 0
+
+
+def steps():
+    """The ticket Frost is on says what it does, over and over."""
+    words = ["Reading the log", "Looking for this crash in known issues", "Checking which version has the fix", "Writing the reply"]
+    i = 0
+    while True:
+        time.sleep(4)
+        t = next((t for t in tickets.values() if t["agent_typing"]), None)
+        if t: tell("agent_progress", ticket_id=t["id"], text=words[i % 4])
+        i += 1
+
+
+def dump(port, name):
+    """Writes what the backend answers to a file, for the tests: addresses without their queries."""
+    import urllib.request
+    out = {}
+    def get(path, full=None):
+        r = urllib.request.Request(f"http://127.0.0.1:{port}{full or '/v1/admin/support' + path}", headers={"Authorization": "Bearer mock"})
+        try: raw = urllib.request.urlopen(r).read()
+        except Exception as e: print(path, e); return None
+        out[path] = raw.decode("utf8", "replace") if raw[:4] != b"\x89PNG" else ""
+        try: return json.loads(raw)
+        except ValueError: return None
+    get("/v1/me", "/v1/me"); get("/v1/oauth/grants", "/v1/oauth/grants")
+    for p in ["/me/status", "/me/notifications", "/me/public-name", "/tickets", "/feed", "/staff", "/projects", "/macros", "/rules", "/stats", "/incidents", "/crashes", "/issues", "/needs-you", "/test-builds",
+              "/reviews", "/agent/incident-candidates", "/agent/kb-gaps", "/link-approvals", "/agent/settings", "/agent/status", "/settings/history", "/kb/articles", "/release-notes", "/pointer/settings", "/discord/server", "/panel"]: get(p)
+    for i, t in enumerate(list(tickets.values())[:18]):
+        x = get("/tickets/" + t["id"]); get("/tickets/" + t["id"] + "/suggestions")
+        for f in extra[t["id"]]["attachments"]: get(f"/attachments/{f['id']}/content")
+    for i in INCIDENTS: get("/incidents/" + i["id"])
+    for c in json.loads(out.get("/crashes", "{}")).get("items", []): get("/crashes/" + c["fingerprint"])
+    for k in [k for k in out if k.endswith("/content") and len(out[k]) > 9000]: out[k] = out[k][:3000] + out[k][-3000:]
+    with open(name, "w") as f: json.dump(out, f, ensure_ascii=False)
+    print(len(out), "answers")
+
+
+if __name__ == "__main__":
+    port = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 8931
+    threading.Thread(target=steps, daemon=True).start()
+    ThreadingHTTPServer.daemon_threads = True
+    print(f"http://127.0.0.1:{port}", flush=True)
+    server = ThreadingHTTPServer(("127.0.0.1", port), H)
+    if "--dump" in sys.argv:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        dump(port, sys.argv[sys.argv.index("--dump") + 1])
+    else: server.serve_forever()
