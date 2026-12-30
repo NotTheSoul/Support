@@ -80,8 +80,14 @@ import dev.soul.support.core.model.SupportChannel
 import dev.soul.support.core.model.TicketOwnership
 import dev.soul.support.core.model.TicketStatus
 import dev.soul.support.core.model.TicketSummary
+import dev.soul.support.ui.theme.ExpressiveDimens
+import dev.soul.support.ui.theme.ExpressiveIconCircle
 import dev.soul.support.ui.theme.JetBrainsMonoFontFamily
+import dev.soul.support.ui.theme.ScallopIconBadge
 import dev.soul.support.ui.theme.SupportTheme
+import dev.soul.support.ui.theme.expressiveGroupShape
+import dev.soul.support.ui.theme.expressivePressScale
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.layout.ContentScale
@@ -99,8 +105,8 @@ import java.time.format.DateTimeFormatter
 private val MARKDOWN_TIME_FMT: DateTimeFormatter =
     DateTimeFormatter.ofPattern("MMM d, HH:mm").withZone(ZoneId.systemDefault())
 private val WHITESPACE_SPLIT_REGEX = Regex("""\s+""")
-private val COMPACT_BADGE_SHAPE = RoundedCornerShape(6.dp)
-private val DEFAULT_BADGE_SHAPE = RoundedCornerShape(8.dp)
+private val COMPACT_BADGE_SHAPE = RoundedCornerShape(50)
+private val DEFAULT_BADGE_SHAPE = RoundedCornerShape(50)
 private val UNREAD_DOT_SIZE = 7.dp
 
 val LocalPublicImageLoader = staticCompositionLocalOf<ImageLoader?> { null }
@@ -185,11 +191,11 @@ fun StatusBadge(
             .clip(if (compact) COMPACT_BADGE_SHAPE else DEFAULT_BADGE_SHAPE)
             .background(bg)
             .padding(
-                horizontal = if (compact) 6.dp else 8.dp,
-                vertical = if (compact) 2.dp else 3.dp,
+                horizontal = if (compact) 8.dp else 10.dp,
+                vertical = if (compact) 2.5.dp else 4.dp,
             ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (icon != null) {
             Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(if (compact) 11.dp else 13.dp))
@@ -197,9 +203,9 @@ fun StatusBadge(
         Text(
             text = text,
             style = if (compact) {
-                MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium)
+                MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold)
             } else {
-                MaterialTheme.typography.labelSmall
+                MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
             },
             color = fg,
             maxLines = 1,
@@ -260,22 +266,36 @@ fun SectionHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(top = 10.dp, bottom = 2.dp),
+            .padding(top = 12.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = title,
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-            color = SupportTheme.colors.mutedInk,
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onBackground,
             modifier = Modifier.weight(1f).semantics { heading() },
         )
         if (actionLabel != null && onAction != null) {
-            TextButton(
-                onClick = onAction,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                modifier = Modifier.heightIn(min = 36.dp),
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable(role = Role.Button, onClick = onAction)
+                    .heightIn(min = 36.dp)
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Text(actionLabel, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                Text(
+                    text = actionLabel,
+                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                )
             }
         }
     }
@@ -287,60 +307,71 @@ fun SettingsListRow(
     subtitle: String? = null,
     icon: ImageVector? = null,
     tone: Tone = Tone.INFO,
+    trailingText: String? = null,
     trailing: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null,
-    showDivider: Boolean = true,
+    showDivider: Boolean = false,
+    groupIndex: Int = 0,
+    groupCount: Int = 1,
     testTag: String? = null,
 ) {
-    Column {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 52.dp)
-                .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
-                .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
-                .padding(vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            if (icon != null) {
-                val (bg, fg) = toneColors(tone)
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(bg),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(18.dp))
-                }
-            }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+    val shape = expressiveGroupShape(groupIndex, groupCount)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(SupportTheme.colors.surfaceAlt)
+            .heightIn(min = if (subtitle.isNullOrBlank()) 56.dp else 64.dp)
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (icon != null) {
+            val (bg, fg) = toneColors(tone)
+            ExpressiveIconCircle(
+                icon = icon,
+                backgroundColor = bg,
+                iconTint = fg,
+                sizeDp = 38.dp,
+                iconSizeDp = 19.dp,
+            )
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
                 Text(
-                    title,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                    color = MaterialTheme.colorScheme.onBackground,
-                    maxLines = 1,
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                    color = SupportTheme.colors.mutedInk,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (!subtitle.isNullOrBlank()) {
-                    Text(
-                        subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SupportTheme.colors.mutedInk,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            if (trailing != null) {
-                trailing()
-            } else if (onClick != null) {
-                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = SupportTheme.colors.mutedInk, modifier = Modifier.size(18.dp))
             }
         }
-        if (showDivider) {
-            HorizontalDivider(color = SupportTheme.colors.divider)
+        if (!trailingText.isNullOrBlank()) {
+            Text(
+                text = trailingText,
+                style = MaterialTheme.typography.labelMedium,
+                color = SupportTheme.colors.mutedInk,
+            )
+        }
+        if (trailing != null) {
+            trailing()
+        } else if (onClick != null) {
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = SupportTheme.colors.mutedInk,
+                modifier = Modifier.size(18.dp),
+            )
         }
     }
 }
@@ -460,12 +491,15 @@ fun TicketListRow(
     unreadOverride: Boolean? = null,
     liveTypingText: String? = null,
     liveTypingIsAgent: Boolean = false,
+    groupIndex: Int = 0,
+    groupCount: Int = 1,
     onEditLabels: (() -> Unit)? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val isUnread = unreadOverride ?: ticket.unread
-    val bg = if (selected) SupportTheme.colors.selectedSurface else Color.Transparent
+    val bg = if (selected) SupportTheme.colors.selectedSurface else SupportTheme.colors.surfaceAlt
+    val rowShape = expressiveGroupShape(groupIndex, groupCount, outerRadius = 20.dp, innerRadius = 6.dp)
     val priorityBadge = remember(ticket.priority) { priorityLabel(ticket.priority) }
     val ownerText = remember(ticket.escalatedAt, ticket.ownership, ticket.assigneeName) {
         when {
@@ -497,25 +531,25 @@ fun TicketListRow(
     }
     val typingIsAgent = if (liveTypingText != null) liveTypingIsAgent else (!ticket.agentStep.isNullOrBlank() || ticket.agentTyping)
 
-    Column(modifier = modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(bg)
-                .clickable(role = Role.Button, onClick = onClick)
-                .padding(start = 12.dp, end = if (onEditLabels != null) 4.dp else 12.dp, top = 7.dp, bottom = 7.dp),
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Box(modifier = Modifier.padding(top = 2.dp)) {
-                MinecraftAvatar(
-                    name = ticket.contactName ?: ticket.number.toString(),
-                    minecraftUuid = ticket.contactMinecraftUuid,
-                    linked = ticket.contactLinked,
-                    sizeDp = 34,
-                    tone = avatarTone,
-                )
-            }
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(rowShape)
+            .background(bg)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(start = 12.dp, end = if (onEditLabels != null) 2.dp else 12.dp, top = 9.dp, bottom = 9.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(modifier = Modifier.padding(top = 2.dp)) {
+            MinecraftAvatar(
+                name = ticket.contactName ?: ticket.number.toString(),
+                minecraftUuid = ticket.contactMinecraftUuid,
+                linked = ticket.contactLinked,
+                sizeDp = 36,
+                tone = avatarTone,
+            )
+        }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 // Title + age + unread dot on one crisp row
                 Row(
@@ -603,44 +637,47 @@ fun TicketListRow(
                     }
                 }
             }
-            if (onEditLabels != null) {
-                IconButton(
-                    onClick = onEditLabels,
-                    modifier = Modifier.testTag("ticket_row_labels_${ticket.number.value}"),
-                ) {
-                    Icon(
-                        Icons.Default.LocalOffer,
-                        contentDescription = "Edit tags and status",
-                        tint = SupportTheme.colors.mutedInk,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
+        if (onEditLabels != null) {
+            IconButton(
+                onClick = onEditLabels,
+                modifier = Modifier.testTag("ticket_row_labels_${ticket.number.value}"),
+            ) {
+                Icon(
+                    Icons.Default.LocalOffer,
+                    contentDescription = "Edit tags and status",
+                    tint = SupportTheme.colors.mutedInk,
+                    modifier = Modifier.size(17.dp),
+                )
             }
         }
-        HorizontalDivider(color = SupportTheme.colors.divider)
     }
 }
 
 @Composable
 fun SkeletonTicketList(count: Int = 6, modifier: Modifier = Modifier) {
-    Column(modifier = modifier.fillMaxWidth()) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(ExpressiveDimens.GroupGap),
+    ) {
         repeat(count) { idx ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 58.dp)
+                    .clip(expressiveGroupShape(idx, count, outerRadius = 20.dp, innerRadius = 6.dp))
+                    .background(SupportTheme.colors.surfaceAlt)
+                    .heightIn(min = 66.dp)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val avatarCorner = (32f * SupportTheme.config.avatarRadiusPercent.coerceIn(0, 50) / 100f).dp
+                val avatarCorner = (36f * SupportTheme.config.avatarRadiusPercent.coerceIn(0, 50) / 100f).dp
                 Box(
                     modifier = Modifier
-                        .size(32.dp)
+                        .size(36.dp)
                         .clip(RoundedCornerShape(avatarCorner))
                         .background(SupportTheme.colors.selectedSurface),
                 )
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth((0.86f - (idx % 3) * 0.12f))
@@ -650,14 +687,13 @@ fun SkeletonTicketList(count: Int = 6, modifier: Modifier = Modifier) {
                     )
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(0.50f)
+                            .fillMaxWidth(0.48f)
                             .height(10.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(SupportTheme.colors.surfaceAlt),
+                            .background(SupportTheme.colors.divider.copy(alpha = 0.6f)),
                     )
                 }
             }
-            HorizontalDivider(color = SupportTheme.colors.divider)
         }
     }
 }
@@ -678,20 +714,25 @@ fun EmptyOrErrorPane(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 28.dp),
+            .padding(horizontal = 28.dp, vertical = 40.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(56.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(bg),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(28.dp))
-        }
-        Text(title, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
+        ScallopIconBadge(
+            icon = icon,
+            backgroundColor = bg,
+            iconTint = fg,
+            sizeDp = 80.dp,
+            iconSizeDp = 36.dp,
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            title,
+            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onBackground,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.semantics { heading() },
+        )
         Text(
             subtitle,
             style = MaterialTheme.typography.bodyMedium,
@@ -699,37 +740,66 @@ fun EmptyOrErrorPane(
             textAlign = TextAlign.Center,
         )
         if (primaryLabel != null && onPrimary != null) {
-            Button(
+            Spacer(Modifier.height(4.dp))
+            PrimaryPillButton(
+                text = primaryLabel,
                 onClick = onPrimary,
-                shape = RoundedCornerShape(24.dp),
-                modifier = Modifier.heightIn(min = 44.dp).fillMaxWidth(0.75f),
-            ) {
-                Text(primaryLabel)
-            }
+                modifier = Modifier.fillMaxWidth(0.78f),
+            )
         }
         if (secondaryLabel != null && onSecondary != null) {
-            OutlinedButton(
+            SecondaryPillButton(
+                text = secondaryLabel,
                 onClick = onSecondary,
-                shape = RoundedCornerShape(24.dp),
-                modifier = Modifier.heightIn(min = 44.dp),
-            ) {
-                Text(secondaryLabel)
-            }
+                modifier = Modifier.fillMaxWidth(0.68f),
+            )
         }
     }
 }
 
 @Composable
 fun ErrorInlineCard(message: String, onRetry: (() -> Unit)? = null, modifier: Modifier = Modifier) {
-    InfoBanner(
-        title = "Couldn’t load",
-        text = message,
-        tone = Tone.DANGER,
-        icon = Icons.Default.ErrorOutline,
-        actionLabel = if (onRetry != null) "Retry" else null,
-        onAction = onRetry,
-        modifier = modifier,
-    )
+    val (bg, fg) = toneColors(Tone.DANGER)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .background(bg)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    "Couldn’t load",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = fg,
+                )
+                Text(
+                    message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.85f),
+                )
+            }
+            Icon(
+                Icons.Default.ErrorOutline,
+                contentDescription = null,
+                tint = fg,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        if (onRetry != null) {
+            SecondaryPillButton(
+                text = "Retry",
+                onClick = onRetry,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
 }
 
 @Composable
@@ -755,28 +825,39 @@ fun PrimaryPillButton(
     testTag: String? = null,
     modifier: Modifier = Modifier,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     val colors = if (destructive) {
         ButtonDefaults.buttonColors(
             containerColor = SupportTheme.colors.dangerInk,
             contentColor = MaterialTheme.colorScheme.background,
         )
     } else {
-        ButtonDefaults.buttonColors()
+        ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary,
+        )
     }
     Button(
         onClick = onClick,
         enabled = enabled,
         colors = colors,
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(50),
+        interactionSource = interactionSource,
         modifier = modifier
-            .heightIn(min = 44.dp)
+            .heightIn(min = ExpressiveDimens.ControlHeight)
+            .expressivePressScale(interactionSource)
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier),
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
+            Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(7.dp))
         }
-        Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            text,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -785,18 +866,38 @@ fun SecondaryPillButton(
     text: String,
     onClick: () -> Unit,
     enabled: Boolean = true,
+    icon: ImageVector? = null,
     testTag: String? = null,
     modifier: Modifier = Modifier,
 ) {
-    OutlinedButton(
+    val interactionSource = remember { MutableInteractionSource() }
+    Button(
         onClick = onClick,
         enabled = enabled,
-        shape = RoundedCornerShape(24.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = SupportTheme.colors.surfaceAlt,
+            contentColor = MaterialTheme.colorScheme.onBackground,
+            disabledContainerColor = SupportTheme.colors.surfaceAlt.copy(alpha = 0.5f),
+            disabledContentColor = SupportTheme.colors.mutedInk,
+        ),
+        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
+        shape = RoundedCornerShape(50),
+        interactionSource = interactionSource,
         modifier = modifier
-            .heightIn(min = 44.dp)
+            .heightIn(min = ExpressiveDimens.ControlHeight)
+            .expressivePressScale(interactionSource)
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier),
     ) {
-        Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (icon != null) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(7.dp))
+        }
+        Text(
+            text,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -810,15 +911,14 @@ fun FieldDisplayBox(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .border(1.dp, SupportTheme.colors.divider, RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.background)
+            .clip(RoundedCornerShape(18.dp))
+            .background(SupportTheme.colors.surfaceAlt)
             .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = SupportTheme.colors.mutedInk)
-        Text(value, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onBackground)
+        Text(value, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = MaterialTheme.colorScheme.onBackground)
     }
 }
 

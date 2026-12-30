@@ -11,7 +11,7 @@ import kotlin.math.roundToInt
 @Immutable
 data class CustomThemeConfig(
     val appearanceMode: AppearanceMode = AppearanceMode.SYSTEM,
-    val amoledBlack: Boolean = false,
+    val amoledBlack: Boolean = true,
     val presetId: String = "polyfrost",
     val primaryArgb: Long? = null,
     val backgroundArgb: Long? = null,
@@ -20,7 +20,7 @@ data class CustomThemeConfig(
     val noteArgb: Long? = null,
     val outgoingBubbleArgb: Long? = null,
     val incomingBubbleArgb: Long? = null,
-    val bubbleRadiusDp: Int = 14,
+    val bubbleRadiusDp: Int = 20,
     val avatarRadiusPercent: Int = 24, // 24% ≈ Minecraft-head rounded square, 0 = sharp, 50 = circle
     val fontScale: Float = 1.0f,
 ) {

@@ -279,19 +279,38 @@ private fun AuthenticatedWorkspace(
             containerColor = MaterialTheme.colorScheme.background,
             bottomBar = {
                 if (isTopLevel && !useRail) {
-                    NavigationBar(containerColor = MaterialTheme.colorScheme.background) {
+                    NavigationBar(
+                        containerColor = SupportTheme.colors.surfaceAlt,
+                        contentColor = MaterialTheme.colorScheme.onBackground,
+                        tonalElevation = 0.dp,
+                    ) {
+                        val navItemColors = androidx.compose.material3.NavigationBarItemDefaults.colors(
+                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                            selectedTextColor = MaterialTheme.colorScheme.onBackground,
+                            indicatorColor = SupportTheme.colors.selectedSurface,
+                            unselectedIconColor = SupportTheme.colors.mutedInk,
+                            unselectedTextColor = SupportTheme.colors.mutedInk,
+                        )
                         rootTabs.forEach { tab ->
                             val selected = currentRoute == tab.route
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = { navigateTab(tab) },
+                                colors = navItemColors,
                                 icon = {
                                     Icon(
                                         imageVector = tabIcon(tab, selected),
                                         contentDescription = tabLabel(tab),
                                     )
                                 },
-                                label = { Text(tabLabel(tab)) },
+                                label = {
+                                    Text(
+                                        tabLabel(tab),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        ),
+                                    )
+                                },
                                 modifier = Modifier.testTag("nav_tab_${tab.route}"),
                             )
                         }
@@ -306,12 +325,20 @@ private fun AuthenticatedWorkspace(
                     .consumeWindowInsets(innerPadding),
             ) {
                 if (useRail && isTopLevel) {
-                    NavigationRail(containerColor = MaterialTheme.colorScheme.background) {
+                    val railColors = androidx.compose.material3.NavigationRailItemDefaults.colors(
+                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                        selectedTextColor = MaterialTheme.colorScheme.onBackground,
+                        indicatorColor = SupportTheme.colors.selectedSurface,
+                        unselectedIconColor = SupportTheme.colors.mutedInk,
+                        unselectedTextColor = SupportTheme.colors.mutedInk,
+                    )
+                    NavigationRail(containerColor = SupportTheme.colors.surfaceAlt) {
                         rootTabs.forEach { tab ->
                             val selected = currentRoute == tab.route
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = { navigateTab(tab) },
+                                colors = railColors,
                                 icon = { Icon(tabIcon(tab, selected), contentDescription = tabLabel(tab)) },
                                 label = { Text(tabLabel(tab)) },
                                 modifier = Modifier.testTag("rail_tab_${tab.route}"),

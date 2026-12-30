@@ -101,7 +101,7 @@ fun TestBuildsScreen(
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") } },
-                title = { Text("Test builds") },
+                title = { Text("Test builds", style = MaterialTheme.typography.titleLarge.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)) },
                 actions = {
                     if (caps.canUploadBuilds) {
                         IconButton(onClick = { onUploadBuild("none") }) { Icon(Icons.Default.Add, contentDescription = "Upload test build") }
@@ -111,29 +111,56 @@ fun TestBuildsScreen(
         },
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("outstanding" to "Outstanding", "bad" to "Bad", "expired" to "Expired", "all" to "All").forEach { (k, label) ->
-                    FilterChip(selected = filter == k, onClick = { filter = k }, label = { Text(label) }, modifier = Modifier.heightIn(min = 48.dp))
-                }
-            }
+            dev.soul.support.ui.theme.ExpressiveConnectedToggle(
+                items = listOf("outstanding", "bad", "expired", "all"),
+                selectedItem = filter,
+                label = {
+                    when (it) {
+                        "outstanding" -> "Outstanding"
+                        "bad" -> "Bad"
+                        "expired" -> "Expired"
+                        else -> "All"
+                    }
+                },
+                onSelect = { filter = it },
+                modifier = Modifier.padding(horizontal = dev.soul.support.ui.theme.ExpressiveDimens.ScreenHorizontalPadding, vertical = 8.dp),
+            )
             when {
                 loading -> SkeletonTicketList(count = 4)
                 error != null -> ErrorInlineCard(error!!, onRetry = { scope.launch { load() } }, modifier = Modifier.padding(16.dp))
-                builds.isEmpty() -> EmptyOrErrorPane("No test builds", "No builds match this filter.", icon = Icons.Default.Build)
-                else -> LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                builds.isEmpty() -> EmptyOrErrorPane("No test builds", "No builds match this filter. Try another status or select All.", icon = Icons.Default.Build)
+                else -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = dev.soul.support.ui.theme.ExpressiveDimens.ScreenHorizontalPadding,
+                        end = dev.soul.support.ui.theme.ExpressiveDimens.ScreenHorizontalPadding,
+                        top = 4.dp,
+                        bottom = 24.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     items(builds, key = { it.id.value }) { b ->
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            StatusBadge(b.state, if (b.badReason != null) Tone.DANGER else Tone.SUCCESS)
-                            Text(b.label, style = MaterialTheme.typography.titleMedium)
-                            Text(listOfNotNull(b.projectName ?: b.projectId.value, b.ticketNumber?.toString(), b.fileName).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = SupportTheme.colors.mutedInk)
-                            if (!b.playerOutcome.isNullOrBlank()) InfoBanner("Player feedback: ${b.playerOutcome}", Tone.INFO)
-                            if (!b.badReason.isNullOrBlank()) InfoBanner("Marked bad: ${b.badReason}", Tone.DANGER)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (caps.canUploadBuilds && b.badReason == null) {
-                                    SecondaryPillButton(text = "Mark bad", onClick = { badTarget = b; badReason = "" }, modifier = Modifier.weight(1f))
-                                }
-                                if (b.ticketId != null) {
-                                    PrimaryPillButton(text = "Watch release", onClick = { onOpenWatches(b.ticketId) }, modifier = Modifier.weight(1f))
+                        androidx.compose.material3.Surface(
+                            color = SupportTheme.colors.surfaceAlt,
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(22.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                StatusBadge(b.state, if (b.badReason != null) Tone.DANGER else Tone.SUCCESS, compact = true)
+                                Text(b.label, style = MaterialTheme.typography.titleMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold))
+                                Text(listOfNotNull(b.projectName ?: b.projectId.value, b.ticketNumber?.toString(), b.fileName).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = SupportTheme.colors.mutedInk)
+                                if (!b.playerOutcome.isNullOrBlank()) InfoBanner("Player feedback: ${b.playerOutcome}", Tone.INFO)
+                                if (!b.badReason.isNullOrBlank()) InfoBanner("Marked bad: ${b.badReason}", Tone.DANGER)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (caps.canUploadBuilds && b.badReason == null) {
+                                        SecondaryPillButton(text = "Mark bad", onClick = { badTarget = b; badReason = "" }, modifier = Modifier.weight(1f))
+                                    }
+                                    if (b.ticketId != null) {
+                                        PrimaryPillButton(text = "Watch release", onClick = { onOpenWatches(b.ticketId) }, modifier = Modifier.weight(1f))
+                                    }
                                 }
                             }
                         }

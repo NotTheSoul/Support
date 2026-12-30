@@ -172,15 +172,15 @@ fun TicketDetailsScreen(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                // Discord-style Hero Card
+                // Expressive Hero Card matching wireframe Page 26
                 item(contentType = "hero") {
                     val priorityBadge = priorityLabel(d.summary.priority)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(dev.soul.support.ui.theme.ExpressiveDimens.HeroRadius))
                             .background(SupportTheme.colors.surfaceAlt)
-                            .padding(horizontal = 16.dp, vertical = 18.dp),
+                            .padding(horizontal = 16.dp, vertical = 20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -224,8 +224,8 @@ fun TicketDetailsScreen(
                             }
                         }
 
-                        Spacer(Modifier.height(4.dp))
-                        // Quick icon actions row like Discord channel info
+                        Spacer(Modifier.height(6.dp))
+                        // 5-up circular quick icon actions matching wireframe Page 26
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceEvenly,
@@ -253,7 +253,7 @@ fun TicketDetailsScreen(
                     }
                 }
 
-                // Ownership Card
+                // Ownership Card (grouped expressive stack)
                 item(contentType = "ownership") {
                     SectionHeader("Ownership")
                     val ownerText = when {
@@ -262,14 +262,21 @@ fun TicketDetailsScreen(
                         d.summary.ownership == TicketOwnership.UP_FOR_GRABS -> "Unclaimed — Up for grabs"
                         else -> d.summary.ownership.label
                     }
-                    GroupedCard {
+                    val total = 1 +
+                        (if (d.summary.assignedByName != null) 1 else 0) +
+                        (if (d.summary.escalatedAt != null) 1 else 0) +
+                        (if (d.summary.agentPausedByName != null) 1 else 0) +
+                        (if (d.summary.handoverRequests.isNotEmpty()) 1 else 0)
+                    var idx = 0
+                    Column(verticalArrangement = Arrangement.spacedBy(dev.soul.support.ui.theme.ExpressiveDimens.GroupGap)) {
                         SettingsListRow(
                             title = "Current owner",
                             subtitle = if (d.access.manage || caps.canAssignSupport) "$ownerText · Tap to claim or assign" else ownerText,
                             icon = if (d.summary.ownership == TicketOwnership.AGENT) Icons.Default.SmartToy else Icons.Default.Person,
                             tone = if (d.summary.ownership == TicketOwnership.AGENT) Tone.FROST else Tone.INFO,
+                            groupIndex = idx++,
+                            groupCount = total,
                             onClick = if (d.access.manage || caps.canAssignSupport) ({ showOwnership = true }) else null,
-                            showDivider = d.summary.assignedByName != null || d.summary.escalatedAt != null || d.summary.agentPausedByName != null || d.summary.handoverRequests.isNotEmpty(),
                         )
                         d.summary.assignedByName?.let { by ->
                             SettingsListRow(
@@ -277,7 +284,8 @@ fun TicketDetailsScreen(
                                 subtitle = by,
                                 icon = Icons.Default.Person,
                                 tone = Tone.NEUTRAL,
-                                showDivider = d.summary.escalatedAt != null || d.summary.agentPausedByName != null || d.summary.handoverRequests.isNotEmpty(),
+                                groupIndex = idx++,
+                                groupCount = total,
                             )
                         }
                         if (d.summary.escalatedAt != null) {
@@ -289,7 +297,8 @@ fun TicketDetailsScreen(
                                 ).joinToString(" · "),
                                 icon = Icons.Default.NorthEast,
                                 tone = Tone.FROST,
-                                showDivider = d.summary.agentPausedByName != null || d.summary.handoverRequests.isNotEmpty(),
+                                groupIndex = idx++,
+                                groupCount = total,
                             )
                         }
                         d.summary.agentPausedByName?.let { pausedBy ->
@@ -298,7 +307,8 @@ fun TicketDetailsScreen(
                                 subtitle = "Paused by $pausedBy",
                                 icon = Icons.Default.PauseCircle,
                                 tone = Tone.NOTE,
-                                showDivider = d.summary.handoverRequests.isNotEmpty(),
+                                groupIndex = idx++,
+                                groupCount = total,
                             )
                         }
                         if (d.summary.handoverRequests.isNotEmpty()) {
@@ -307,7 +317,8 @@ fun TicketDetailsScreen(
                                 subtitle = d.summary.handoverRequests.joinToString(", ") { it.requesterName },
                                 icon = Icons.Default.WarningAmber,
                                 tone = Tone.NOTE,
-                                showDivider = false,
+                                groupIndex = idx,
+                                groupCount = total,
                             )
                         }
                     }
@@ -316,23 +327,27 @@ fun TicketDetailsScreen(
                 // Triage & Player Info
                 item(contentType = "triage") {
                     SectionHeader("Details")
-                    GroupedCard {
+                    val hasPlayer = d.access.fullView && d.contact != null
+                    val total = if (hasPlayer) 2 else 1
+                    Column(verticalArrangement = Arrangement.spacedBy(dev.soul.support.ui.theme.ExpressiveDimens.GroupGap)) {
                         SettingsListRow(
                             title = "Fields & labels",
                             subtitle = "${d.summary.status.label} · ${d.summary.category ?: "Uncategorized"} · P${d.summary.priority}",
                             icon = Icons.Default.Tune,
                             tone = Tone.INFO,
+                            groupIndex = 0,
+                            groupCount = total,
                             onClick = if (d.access.manage) onOpenEditFields else null,
-                            showDivider = d.access.fullView && d.contact != null,
                         )
-                        if (d.access.fullView && d.contact != null) {
+                        if (hasPlayer) {
                             SettingsListRow(
                                 title = "Player & device",
-                                subtitle = listOfNotNull(d.contact.displayName, d.contact.platform, d.contact.launcherVersion).joinToString(" · "),
+                                subtitle = listOfNotNull(d.contact!!.displayName, d.contact.platform, d.contact.launcherVersion).joinToString(" · "),
                                 icon = Icons.Default.Person,
                                 tone = Tone.INFO,
+                                groupIndex = 1,
+                                groupCount = total,
                                 onClick = onOpenPlayer,
-                                showDivider = false,
                             )
                         }
                     }
@@ -343,19 +358,16 @@ fun TicketDetailsScreen(
                     item(contentType = "files_header") {
                         SectionHeader("Files & requests (${d.attachments.size} / ${d.requests.size})")
                     }
-                    items(d.attachments, key = { "att_${it.id.value}" }, contentType = { "attachment" }) { att ->
-                        Surface(
-                            color = SupportTheme.colors.surfaceAlt,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Box(modifier = Modifier.padding(horizontal = 12.dp)) {
+                    item(contentType = "files_group") {
+                        Column(verticalArrangement = Arrangement.spacedBy(dev.soul.support.ui.theme.ExpressiveDimens.GroupGap)) {
+                            d.attachments.forEachIndexed { idx, att ->
                                 SettingsListRow(
                                     title = att.fileName,
                                     subtitle = "${formatBytes(att.sizeBytes)}${if (att.redactionCount > 0) " · ${att.redactionCount} redacted" else ""}",
                                     icon = Icons.Default.AttachFile,
                                     tone = Tone.NEUTRAL,
-                                    showDivider = false,
+                                    groupIndex = idx,
+                                    groupCount = d.attachments.size,
                                     onClick = {
                                         if (att.contentType.startsWith("image/")) onOpenImage(att.id.value, att.fileName)
                                         else onOpenLog(att.id.value, att.fileName)
@@ -366,43 +378,52 @@ fun TicketDetailsScreen(
                     }
                 }
 
-                // Activity & Lifecycle Events
+                // Activity & Lifecycle Events (grouped expressive stack matching Page 26-27)
                 if (d.events.isNotEmpty()) {
+                    val reversed = d.events.asReversed()
                     item(contentType = "events_header") {
-                        SectionHeader("Activity & handoffs (${d.events.size})")
+                        SectionHeader("Activity & handoffs · ${reversed.size}")
                     }
-                    items(d.events.asReversed(), key = { "evt_${it.id}" }, contentType = { "event_row" }) { evt ->
-                        val (bg, fg) = toneColors(
-                            when {
-                                evt.kind.contains("escalat", ignoreCase = true) || evt.kind.contains("hand", ignoreCase = true) -> Tone.FROST
-                                evt.kind.contains("resolv", ignoreCase = true) || evt.kind.contains("close", ignoreCase = true) -> Tone.SUCCESS
-                                else -> Tone.NEUTRAL
-                            },
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(bg.copy(alpha = 0.65f))
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(Icons.Default.History, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    evt.summary,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                    color = MaterialTheme.colorScheme.onBackground,
+                    item(contentType = "events_group") {
+                        Column(verticalArrangement = Arrangement.spacedBy(dev.soul.support.ui.theme.ExpressiveDimens.GroupGap)) {
+                            reversed.forEachIndexed { idx, evt ->
+                                val (bg, fg) = toneColors(
+                                    when {
+                                        evt.kind.contains("escalat", ignoreCase = true) || evt.kind.contains("hand", ignoreCase = true) -> Tone.FROST
+                                        evt.kind.contains("resolv", ignoreCase = true) || evt.kind.contains("close", ignoreCase = true) -> Tone.SUCCESS
+                                        else -> Tone.INFO
+                                    },
                                 )
-                                Text(
-                                    listOfNotNull(
-                                        evt.actorName?.takeIf { it.isNotBlank() },
-                                        DETAIL_TIME_FMT.format(evt.createdAt),
-                                    ).joinToString(" · "),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                    color = SupportTheme.colors.mutedInk,
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(dev.soul.support.ui.theme.expressiveGroupShape(idx, reversed.size))
+                                        .background(SupportTheme.colors.surfaceAlt)
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    dev.soul.support.ui.theme.ExpressiveIconCircle(
+                                        icon = Icons.Default.History,
+                                        backgroundColor = bg,
+                                        iconTint = fg,
+                                    )
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            evt.summary,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onBackground,
+                                        )
+                                        Text(
+                                            listOfNotNull(
+                                                evt.actorName?.takeIf { it.isNotBlank() },
+                                                DETAIL_TIME_FMT.format(evt.createdAt),
+                                            ).joinToString(" · "),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = SupportTheme.colors.mutedInk,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -411,19 +432,23 @@ fun TicketDetailsScreen(
                 // Connected Work
                 item(contentType = "connected") {
                     SectionHeader("Connected work")
-                    GroupedCard {
+                    Column(verticalArrangement = Arrangement.spacedBy(dev.soul.support.ui.theme.ExpressiveDimens.GroupGap)) {
                         SettingsListRow(
                             title = "Issues and findings",
-                            subtitle = "${d.linkedIssues.size} linked issue(s) · ${d.trackedIssues.size} tracked problem(s)",
+                            subtitle = "${d.linkedIssues.size} linked issues · ${d.trackedIssues.size} tracked problems",
                             icon = Icons.Default.BugReport,
                             tone = Tone.INFO,
+                            groupIndex = 0,
+                            groupCount = 3,
                             onClick = onOpenProblems,
                         )
                         SettingsListRow(
                             title = "Builds and release watches",
-                            subtitle = "${d.releaseWatches.size} active watch(es)",
+                            subtitle = "${d.releaseWatches.size} active watches",
                             icon = Icons.Default.Build,
                             tone = Tone.INFO,
+                            groupIndex = 1,
+                            groupCount = 3,
                             onClick = onOpenWatches,
                         )
                         SettingsListRow(
@@ -431,26 +456,26 @@ fun TicketDetailsScreen(
                             subtitle = if (d.summary.incidentId != null) "Linked to incident" else "Not linked",
                             icon = Icons.Default.WarningAmber,
                             tone = Tone.NOTE,
-                            showDivider = false,
+                            groupIndex = 2,
+                            groupCount = 3,
                             onClick = onOpenIncidents,
                         )
                     }
                 }
-                items(d.linkedIssues, key = { "iss_${it.id.value}" }, contentType = { "issue_row" }) { issue ->
-                    Surface(
-                        color = SupportTheme.colors.surfaceAlt,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Box(modifier = Modifier.padding(horizontal = 12.dp)) {
-                            SettingsListRow(
-                                title = "${issue.repo}#${issue.number} · ${issue.title}",
-                                subtitle = issue.state,
-                                icon = Icons.Default.BugReport,
-                                tone = Tone.INFO,
-                                showDivider = false,
-                                onClick = { onOpenIssue(issue.id.value) },
-                            )
+                if (d.linkedIssues.isNotEmpty()) {
+                    item(contentType = "linked_issues_group") {
+                        Column(verticalArrangement = Arrangement.spacedBy(dev.soul.support.ui.theme.ExpressiveDimens.GroupGap)) {
+                            d.linkedIssues.forEachIndexed { idx, issue ->
+                                SettingsListRow(
+                                    title = "${issue.repo}#${issue.number} · ${issue.title}",
+                                    subtitle = issue.state,
+                                    icon = Icons.Default.BugReport,
+                                    tone = Tone.INFO,
+                                    groupIndex = idx,
+                                    groupCount = d.linkedIssues.size,
+                                    onClick = { onOpenIssue(issue.id.value) },
+                                )
+                            }
                         }
                     }
                 }
@@ -517,22 +542,22 @@ private fun QuickActionTile(
 ) {
     Column(
         modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(16.dp))
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = 6.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Box(
             modifier = Modifier
-                .size(40.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .size(44.dp)
+                .clip(androidx.compose.foundation.shape.CircleShape)
                 .background(SupportTheme.colors.selectedSurface),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, contentDescription = label, tint = SupportTheme.colors.selectedInk, modifier = Modifier.size(20.dp))
+            Icon(icon, contentDescription = label, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
         }
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onBackground, maxLines = 1)
+        Text(label, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium), color = MaterialTheme.colorScheme.onBackground, maxLines = 1)
     }
 }
 

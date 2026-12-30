@@ -93,31 +93,85 @@ fun CrashesScreen(
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") } },
-                title = { Text("Crashes") },
+                title = { Text("Crashes", style = MaterialTheme.typography.titleLarge.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)) },
             )
         },
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("all" to "All", "unlinked" to "No issue", "linked" to "Linked", "ignored" to "Ignored").forEach { (k, label) ->
-                    FilterChip(selected = filter == k, onClick = { filter = k }, label = { Text(label) }, modifier = Modifier.heightIn(min = 48.dp))
-                }
-            }
+            dev.soul.support.ui.theme.ExpressiveConnectedToggle(
+                items = listOf("unlinked", "all", "linked", "ignored"),
+                selectedItem = filter,
+                label = {
+                    when (it) {
+                        "unlinked" -> "No issue"
+                        "linked" -> "Linked"
+                        "ignored" -> "Ignored"
+                        else -> "All"
+                    }
+                },
+                onSelect = { filter = it },
+                modifier = Modifier.padding(horizontal = dev.soul.support.ui.theme.ExpressiveDimens.ScreenHorizontalPadding, vertical = 8.dp),
+            )
             when {
                 loading -> SkeletonTicketList(count = 5)
                 error != null -> ErrorInlineCard(error!!, onRetry = { scope.launch { load() } }, modifier = Modifier.padding(16.dp))
                 crashes.isEmpty() -> EmptyOrErrorPane("No crashes here", "No crash fingerprints match this filter.", icon = Icons.Default.Timeline)
-                else -> LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(crashes, key = { it.fingerprint }) { c ->
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(c.exceptionTitle, style = MaterialTheme.typography.titleMedium)
-                            Text("${c.location} · ${c.count} tickets${if (c.version != null) " · ${c.version}" else ""}", style = MaterialTheme.typography.bodySmall, color = SupportTheme.colors.mutedInk)
-                            if (c.linkedIssueRef != null) StatusBadge("Linked ${c.linkedIssueRef}", Tone.SUCCESS)
-                            Text(c.fingerprint.take(24), style = EvidenceTextStyle, color = SupportTheme.colors.mutedInk)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                else -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = dev.soul.support.ui.theme.ExpressiveDimens.ScreenHorizontalPadding,
+                        end = dev.soul.support.ui.theme.ExpressiveDimens.ScreenHorizontalPadding,
+                        top = 4.dp,
+                        bottom = 24.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(dev.soul.support.ui.theme.ExpressiveDimens.GroupGap),
+                ) {
+                    item {
+                        SectionHeader("Crash groups", modifier = Modifier.padding(bottom = 6.dp))
+                    }
+                    items(crashes.size, key = { crashes[it].fingerprint }) { idx ->
+                        val c = crashes[idx]
+                        val sampleTid = c.sampleTicketIds.firstOrNull()
+                        androidx.compose.material3.Surface(
+                            color = SupportTheme.colors.surfaceAlt,
+                            shape = dev.soul.support.ui.theme.expressiveGroupShape(idx, crashes.size),
+                            onClick = { if (sampleTid != null) onOpenTicket(sampleTid) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        c.exceptionTitle,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold),
+                                        maxLines = 1,
+                                    )
+                                    Text(
+                                        c.location,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SupportTheme.colors.mutedInk,
+                                        maxLines = 1,
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                                    ) {
+                                        StatusBadge("${c.count} tickets", Tone.NEUTRAL, compact = true)
+                                        if (c.linkedIssueRef != null) {
+                                            StatusBadge("Linked ${c.linkedIssueRef}", Tone.SUCCESS, compact = true)
+                                        }
+                                        Text(
+                                            c.fingerprint.take(10) + "…",
+                                            style = EvidenceTextStyle,
+                                            color = SupportTheme.colors.mutedInk,
+                                        )
+                                    }
+                                }
                                 if (caps.canManageSupport || caps.isSupportDev) {
-                                    SecondaryPillButton(
-                                        text = if (c.ignored) "Unignore" else "Ignore",
+                                    androidx.compose.material3.TextButton(
                                         onClick = {
                                             scope.launch {
                                                 repository.setCrashIgnored(c.fingerprint, !c.ignored)
@@ -125,11 +179,14 @@ fun CrashesScreen(
                                                 load()
                                             }
                                         },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                                c.sampleTicketIds.firstOrNull()?.let { tid ->
-                                    PrimaryPillButton(text = "Sample ticket", onClick = { onOpenTicket(tid) }, modifier = Modifier.weight(1f))
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
+                                        Text(
+                                            if (c.ignored) "Restore" else "Ignore",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -181,7 +238,7 @@ fun IssuesTrackerScreen(
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") } },
-                title = { Text("Issues") },
+                title = { Text("Issues", style = MaterialTheme.typography.titleLarge.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)) },
             )
         },
     ) { padding ->
@@ -191,25 +248,51 @@ fun IssuesTrackerScreen(
                 onValueChange = { query = it },
                 placeholder = { Text("Find an issue") },
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+                colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = SupportTheme.colors.surfaceAlt,
+                    unfocusedContainerColor = SupportTheme.colors.surfaceAlt,
+                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                    unfocusedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
+                ),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = dev.soul.support.ui.theme.ExpressiveDimens.ScreenHorizontalPadding),
             )
-            Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = tab == "needs_you", onClick = { tab = "needs_you" }, label = { Text("Needs you") }, modifier = Modifier.heightIn(min = 48.dp))
-                FilterChip(selected = tab == "drafts", onClick = { tab = "drafts" }, label = { Text("Drafts") }, modifier = Modifier.heightIn(min = 48.dp))
-                FilterChip(selected = tab == "all", onClick = { tab = "all" }, label = { Text("All open") }, modifier = Modifier.heightIn(min = 48.dp))
-            }
+            dev.soul.support.ui.theme.ExpressiveConnectedToggle(
+                items = listOf("needs_you", "drafts", "all"),
+                selectedItem = tab,
+                label = {
+                    when (it) {
+                        "needs_you" -> "Needs you"
+                        "drafts" -> "Drafts"
+                        else -> "All open"
+                    }
+                },
+                onSelect = { tab = it },
+                modifier = Modifier.padding(horizontal = dev.soul.support.ui.theme.ExpressiveDimens.ScreenHorizontalPadding, vertical = 10.dp),
+            )
             when {
                 loading -> SkeletonTicketList(count = 5)
-                error != null -> ErrorInlineCard(error!!, onRetry = { scope.launch { load() } }, modifier = Modifier.padding(16.dp))
-                else -> LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
+                error != null -> ErrorInlineCard(error!!, onRetry = { scope.launch { load() } }, modifier = Modifier.padding(dev.soul.support.ui.theme.ExpressiveDimens.ScreenHorizontalPadding))
+                else -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = dev.soul.support.ui.theme.ExpressiveDimens.ScreenHorizontalPadding,
+                        end = dev.soul.support.ui.theme.ExpressiveDimens.ScreenHorizontalPadding,
+                        bottom = 24.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(dev.soul.support.ui.theme.ExpressiveDimens.GroupGap),
+                ) {
                     if (tab == "needs_you" && needsYou.isNotEmpty()) {
-                        item { SectionHeader("Needs you") }
-                        items(needsYou, key = { it.id }) { item ->
+                        item { SectionHeader("Needs you", modifier = Modifier.padding(bottom = 6.dp)) }
+                        items(needsYou.size, key = { "ny_${needsYou[it].id}" }) { idx ->
+                            val item = needsYou[idx]
                             SettingsListRow(
                                 title = item.title,
                                 subtitle = item.detail.ifBlank { item.kind },
                                 icon = Icons.Default.BugReport,
                                 tone = Tone.NOTE,
+                                groupIndex = idx,
+                                groupCount = needsYou.size,
                                 onClick = {
                                     if (item.issueId != null) onOpenIssue(item.issueId)
                                     else scope.launch { repository.markNeedsYouDone(item.id); onShowMessage("Marked done."); load() }
@@ -218,21 +301,33 @@ fun IssuesTrackerScreen(
                         }
                     }
                     if (views.isNotEmpty()) {
-                        item { SectionHeader("Saved views") }
-                        items(views, key = { it.slug }) { v ->
-                            SettingsListRow(title = v.name, subtitle = v.sort ?: v.slug, icon = Icons.Default.Bookmark, tone = Tone.INFO, onClick = { tab = v.slug })
+                        item { SectionHeader("Saved views", modifier = Modifier.padding(top = 12.dp, bottom = 6.dp)) }
+                        items(views.size, key = { "sv_${views[it].slug}" }) { idx ->
+                            val v = views[idx]
+                            SettingsListRow(
+                                title = v.name,
+                                subtitle = v.sort ?: v.slug,
+                                icon = Icons.Default.Bookmark,
+                                tone = Tone.INFO,
+                                groupIndex = idx,
+                                groupCount = views.size,
+                                onClick = { tab = v.slug },
+                            )
                         }
                     }
-                    item { SectionHeader("Tracked issues") }
+                    item { SectionHeader("Tracked issues", modifier = Modifier.padding(top = 12.dp, bottom = 6.dp)) }
                     if (issues.isEmpty()) {
                         item { EmptyOrErrorPane("No issues", "Nothing matches this view.") }
                     } else {
-                        items(issues, key = { it.id.value }) { i ->
+                        items(issues.size, key = { issues[it].id.value }) { idx ->
+                            val i = issues[idx]
                             SettingsListRow(
                                 title = "${i.repo}#${i.number} · ${i.title}",
                                 subtitle = listOfNotNull(i.severity, i.priority, "${i.ticketCount} tickets", if (i.score != null) "score ${i.score}" else null).joinToString(" · "),
                                 icon = Icons.Default.BugReport,
                                 tone = if (i.pinned) Tone.NOTE else Tone.INFO,
+                                groupIndex = idx,
+                                groupCount = issues.size,
                                 onClick = { onOpenIssue(i.id) },
                             )
                         }

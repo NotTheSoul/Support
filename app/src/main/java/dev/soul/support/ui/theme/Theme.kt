@@ -108,7 +108,7 @@ fun PolyfrostSupportTheme(
         }
         val baseSurface = when {
             themeConfig.surfaceAltArgb != null -> argbLongToColor(themeConfig.surfaceAltArgb)
-            darkTheme && themeConfig.amoledBlack -> Color(0xFF101216)
+            darkTheme && themeConfig.amoledBlack -> Color(0xFF14171D)
             darkTheme -> preset.darkSurface
             else -> preset.lightSurface
         }
@@ -135,12 +135,12 @@ fun PolyfrostSupportTheme(
             blendColors(baseSurface, Color.Black, 0.20f)
         }
         val selectedSurface = if (darkTheme) {
-            blendColors(baseBg, primary, 0.22f)
+            blendColors(baseBg, primary, 0.24f)
         } else {
             blendColors(baseBg, primary, 0.14f)
         }
         val selectedInk = if (darkTheme) {
-            blendColors(primary, Color.White, 0.22f)
+            blendColors(primary, Color.White, 0.26f)
         } else {
             blendColors(primary, Color.Black, 0.22f)
         }
@@ -280,9 +280,10 @@ fun PolyfrostSupportTheme(
         }
 
         val shapes = Shapes(
-            small = RoundedCornerShape((themeConfig.bubbleRadiusDp - 4).coerceAtLeast(4).dp),
+            extraSmall = RoundedCornerShape(6.dp),
+            small = RoundedCornerShape((themeConfig.bubbleRadiusDp - 8).coerceAtLeast(6).dp),
             medium = RoundedCornerShape(themeConfig.bubbleRadiusDp.dp),
-            large = RoundedCornerShape((themeConfig.bubbleRadiusDp + 6).coerceAtMost(28).dp),
+            large = RoundedCornerShape((themeConfig.bubbleRadiusDp + 4).coerceAtMost(26).dp),
             extraLarge = RoundedCornerShape(28.dp),
         )
         Triple(semantics, scheme, scaledTypography to shapes)

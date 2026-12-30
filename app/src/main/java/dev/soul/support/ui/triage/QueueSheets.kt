@@ -89,7 +89,11 @@ fun QueueViewChooserSheet(
         listOf(QueueView.OPEN, QueueView.PENDING, QueueView.ON_HOLD, QueueView.RESOLVED, QueueView.ALL)
     } else emptyList()
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = SupportTheme.colors.surfaceAlt,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -98,28 +102,34 @@ fun QueueViewChooserSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Choose a queue", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                Text(
+                    "Choose a queue",
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                    modifier = Modifier.weight(1f),
+                )
                 IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Close") }
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 primaryViews.forEach { v ->
-                    FilterChip(
+                    ExpressiveModalChip(
+                        label = v.label,
                         selected = v == current,
                         onClick = { onSelect(v); onDismiss() },
-                        label = { Text(v.label) },
-                        modifier = Modifier.heightIn(min = 48.dp),
                     )
                 }
             }
             if (statusViews.isNotEmpty()) {
-                Text("By status", style = MaterialTheme.typography.labelLarge, color = SupportTheme.colors.mutedInk)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    "By status",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     statusViews.forEach { v ->
-                        FilterChip(
+                        ExpressiveModalChip(
+                            label = v.label,
                             selected = v == current,
                             onClick = { onSelect(v); onDismiss() },
-                            label = { Text(v.label) },
-                            modifier = Modifier.heightIn(min = 48.dp),
                         )
                     }
                 }
@@ -131,6 +141,62 @@ fun QueueViewChooserSheet(
         }
     }
 }
+
+@Composable
+private fun ExpressiveModalChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    trailingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    trailingDescription: String? = null,
+) {
+    val bg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+    val fg = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onBackground
+    val shape = RoundedCornerShape(if (selected) 24.dp else 12.dp)
+    Row(
+        modifier = Modifier
+            .heightIn(min = 42.dp)
+            .clip(shape)
+            .background(bg)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        if (selected && trailingIcon == null) {
+            Icon(
+                imageVector = Icons.Default.FilterList,
+                contentDescription = null,
+                tint = fg,
+                modifier = Modifier.size(14.dp),
+            )
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge.copy(
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            ),
+            color = fg,
+            maxLines = 1,
+        )
+        if (trailingIcon != null) {
+            Icon(
+                imageVector = trailingIcon,
+                contentDescription = trailingDescription,
+                tint = fg,
+                modifier = Modifier.size(14.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun expressiveSheetFieldColors() = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+    focusedContainerColor = MaterialTheme.colorScheme.background.copy(alpha = 0.6f),
+    unfocusedContainerColor = MaterialTheme.colorScheme.background.copy(alpha = 0.6f),
+    focusedBorderColor = MaterialTheme.colorScheme.primary,
+    unfocusedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
+)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -174,6 +240,8 @@ fun QueueFilterSheet(
             }
         },
         sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = SupportTheme.colors.surfaceAlt,
     ) {
         Column(
             modifier = Modifier
@@ -182,10 +250,14 @@ fun QueueFilterSheet(
                 .imePadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Find tickets", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                Text(
+                    "Find tickets",
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                    modifier = Modifier.weight(1f),
+                )
                 IconButton(onClick = { dismissSmoothly() }) { Icon(Icons.Default.Close, contentDescription = "Close") }
             }
             Column(
@@ -193,76 +265,72 @@ fun QueueFilterSheet(
                     .fillMaxWidth()
                     .weight(1f, fill = false)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    "Searches identities, subjects, and ticket numbers. The server does not search message text.",
+                    "Search players, subjects or ticket numbers. Message text is excluded.",
                     style = MaterialTheme.typography.bodySmall,
                     color = SupportTheme.colors.mutedInk,
                 )
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                label = { Text("Subject, player, or #") },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("filter_query_input"),
-            )
-            OutlinedTextField(
-                value = category,
-                onValueChange = { category = it },
-                label = { Text("Category (exact key, optional)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Text("Channel", style = MaterialTheme.typography.labelLarge, color = SupportTheme.colors.mutedInk)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = source == null,
-                    onClick = { source = null },
-                    label = { Text("Any") },
-                    modifier = Modifier.heightIn(min = 48.dp),
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Subject, player or #") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = expressiveSheetFieldColors(),
+                    modifier = Modifier.fillMaxWidth().testTag("filter_query_input"),
                 )
-                listOf(SupportChannel.LAUNCHER, SupportChannel.INGAME, SupportChannel.DISCORD, SupportChannel.PANEL).forEach { ch ->
-                    FilterChip(
-                        selected = source == ch,
-                        onClick = { source = ch },
-                        label = { Text(ch.label) },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    )
-                }
-            }
-            Text("Ownership override", style = MaterialTheme.typography.labelLarge, color = SupportTheme.colors.mutedInk)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = ownership == null,
-                    onClick = { ownership = null },
-                    label = { Text("Default") },
-                    modifier = Modifier.heightIn(min = 48.dp),
+                OutlinedTextField(
+                    value = category,
+                    onValueChange = { category = it },
+                    placeholder = { Text("Category · Exact key, optional") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = expressiveSheetFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
                 )
-                listOf(TicketOwnership.STALE, TicketOwnership.UP_FOR_GRABS, TicketOwnership.ASSIGNED, TicketOwnership.AGENT).forEach { o ->
-                    FilterChip(
-                        selected = ownership == o,
-                        onClick = { ownership = o },
-                        label = { Text(o.label) },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "Channel",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    ExpressiveModalChip(label = "Any", selected = source == null, onClick = { source = null })
+                    listOf(SupportChannel.LAUNCHER, SupportChannel.INGAME, SupportChannel.DISCORD, SupportChannel.PANEL).forEach { ch ->
+                        ExpressiveModalChip(label = ch.label, selected = source == ch, onClick = { source = ch })
+                    }
                 }
-            }
-            OutlinedTextField(
-                value = tag,
-                onValueChange = { tag = it },
-                label = { Text("Tag (optional)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = language,
-                onValueChange = { language = it },
-                label = { Text("Language code (optional)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
+                Text(
+                    "Ownership override",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    ExpressiveModalChip(label = "Default", selected = ownership == null, onClick = { ownership = null })
+                    listOf(TicketOwnership.STALE, TicketOwnership.UP_FOR_GRABS, TicketOwnership.ASSIGNED, TicketOwnership.AGENT).forEach { o ->
+                        ExpressiveModalChip(label = o.label, selected = ownership == o, onClick = { ownership = o })
+                    }
+                }
+                OutlinedTextField(
+                    value = tag,
+                    onValueChange = { tag = it },
+                    placeholder = { Text("Tag · Optional") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = expressiveSheetFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = language,
+                    onValueChange = { language = it },
+                    placeholder = { Text("Language code · Optional") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = expressiveSheetFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -289,7 +357,7 @@ fun QueueFilterSheet(
                         dismissSmoothly { onApply(nextFilter) }
                     },
                     testTag = "apply_filters_button",
-                    modifier = Modifier.weight(1.4f),
+                    modifier = Modifier.weight(1f),
                 )
             }
         }
@@ -452,19 +520,21 @@ fun TicketLabelsSheet(
             }
         },
         sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = SupportTheme.colors.surfaceAlt,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 18.dp)
+                .padding(horizontal = 20.dp)
                 .padding(bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Labels & status", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
+                    Text("Labels & status", style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold))
                     Text(
                         "${ticket.number} · ${ticket.subject}",
                         style = MaterialTheme.typography.bodySmall,
@@ -481,73 +551,77 @@ fun TicketLabelsSheet(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-
-            Text("Status", style = MaterialTheme.typography.labelLarge, color = SupportTheme.colors.mutedInk)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf(TicketStatus.OPEN, TicketStatus.PENDING, TicketStatus.ON_HOLD, TicketStatus.RESOLVED, TicketStatus.CLOSED).forEach { st ->
-                    FilterChip(
-                        selected = status == st,
-                        onClick = { status = st },
-                        label = { Text(st.label) },
-                        modifier = Modifier.heightIn(min = 38.dp),
-                    )
-                }
-            }
-
-            Text("Priority", style = MaterialTheme.typography.labelLarge, color = SupportTheme.colors.mutedInk)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf(0 to "Normal", 1 to "Low", 2 to "High", 3 to "Urgent").forEach { (p, label) ->
-                    FilterChip(
-                        selected = priority == p,
-                        onClick = { priority = p },
-                        label = { Text(label) },
-                        modifier = Modifier.heightIn(min = 38.dp),
-                    )
-                }
-            }
-
-            OutlinedTextField(
-                value = category,
-                onValueChange = { category = it },
-                label = { Text("Category") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("labels_category_input"),
-            )
-
-            Text("Tags", style = MaterialTheme.typography.labelLarge, color = SupportTheme.colors.mutedInk)
-            if (tags.isNotEmpty()) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    tags.forEach { t ->
-                        FilterChip(
-                            selected = true,
-                            onClick = { tags = tags.filterNot { it == t } },
-                            label = { Text("#$t") },
-                            trailingIcon = { Icon(Icons.Default.Close, contentDescription = "Remove $t", modifier = Modifier.size(14.dp)) },
-                            modifier = Modifier.heightIn(min = 36.dp),
-                        )
+                Text(
+                    "Status",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    listOf(TicketStatus.OPEN, TicketStatus.PENDING, TicketStatus.ON_HOLD, TicketStatus.RESOLVED, TicketStatus.CLOSED).forEach { st ->
+                        ExpressiveModalChip(label = st.label, selected = status == st, onClick = { status = st })
                     }
                 }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedTextField(
-                    value = tagDraft,
-                    onValueChange = { tagDraft = it },
-                    placeholder = { Text("Add a tag (e.g. crash, 1.21)") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f).testTag("labels_new_tag_input"),
-                )
-                SecondaryPillButton(
-                    text = "Add",
-                    enabled = tagDraft.trim().removePrefix("#").isNotEmpty(),
-                    onClick = { addDraftTag() },
-                    testTag = "labels_add_tag_button",
-                )
-            }
 
+                Text(
+                    "Priority",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    listOf(0 to "Normal", 1 to "Low", 2 to "High", 3 to "Urgent").forEach { (p, label) ->
+                        ExpressiveModalChip(label = label, selected = priority == p, onClick = { priority = p })
+                    }
+                }
+
+                OutlinedTextField(
+                    value = category,
+                    onValueChange = { category = it },
+                    placeholder = { Text("Category") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = expressiveSheetFieldColors(),
+                    modifier = Modifier.fillMaxWidth().testTag("labels_category_input"),
+                )
+
+                Text(
+                    "Tags",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                if (tags.isNotEmpty()) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        tags.forEach { t ->
+                            ExpressiveModalChip(
+                                label = "#$t",
+                                selected = true,
+                                onClick = { tags = tags.filterNot { it == t } },
+                                trailingIcon = Icons.Default.Close,
+                                trailingDescription = "Remove $t",
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = tagDraft,
+                        onValueChange = { tagDraft = it },
+                        placeholder = { Text("Add a tag (e.g. crash, 1.21)") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = expressiveSheetFieldColors(),
+                        modifier = Modifier.weight(1f).testTag("labels_new_tag_input"),
+                    )
+                    SecondaryPillButton(
+                        text = "Add",
+                        enabled = tagDraft.trim().removePrefix("#").isNotEmpty(),
+                        onClick = { addDraftTag() },
+                        testTag = "labels_add_tag_button",
+                    )
+                }
             }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -567,7 +641,7 @@ fun TicketLabelsSheet(
                         onSave(status, priority, category.trim().ifBlank { null }, tags)
                     },
                     testTag = "labels_save_button",
-                    modifier = Modifier.weight(1.3f),
+                    modifier = Modifier.weight(1f),
                 )
             }
         }

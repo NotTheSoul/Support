@@ -3,12 +3,16 @@ package dev.soul.support.ui.settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -24,9 +28,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -37,6 +42,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.soul.support.core.model.KbArticleInfo
 import dev.soul.support.core.model.ProjectConfigInfo
@@ -50,9 +57,11 @@ import dev.soul.support.ui.components.ErrorInlineCard
 import dev.soul.support.ui.components.FieldDisplayBox
 import dev.soul.support.ui.components.InfoBanner
 import dev.soul.support.ui.components.PrimaryPillButton
+import dev.soul.support.ui.components.SectionHeader
 import dev.soul.support.ui.components.SettingsListRow
 import dev.soul.support.ui.components.SkeletonTicketList
 import dev.soul.support.ui.components.Tone
+import dev.soul.support.ui.theme.ExpressiveDimens
 import dev.soul.support.ui.theme.SupportTheme
 import kotlinx.coroutines.launch
 
@@ -68,20 +77,116 @@ fun SettingsIndexScreen(
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") } },
-                title = { Text("Support settings") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                title = {
+                    Text(
+                        "Support settings",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    )
+                },
             )
         },
     ) { padding ->
-        LazyColumn(modifier = Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp)) {
-            item { SettingsListRow("Agent", "Modes and overrides", Icons.Default.SmartToy, Tone.FROST, onClick = { onOpenTab("agent") }) }
-            item { SettingsListRow("Limits and safety", "Caps, spend, and trusted sites", Icons.Default.Shield, Tone.INFO, onClick = { onOpenTab("limits") }) }
-            item { SettingsListRow("Rollout", "Canary, personas, and regression", Icons.Default.RocketLaunch, Tone.INFO, onClick = { onOpenTab("rollout") }) }
-            item { SettingsListRow("Projects", "Maintainers, repositories, and releases", Icons.Default.Folder, Tone.INFO, onClick = { onOpenTab("projects") }) }
-            item { SettingsListRow("Knowledge", "Coverage and gaps", Icons.Default.Book, Tone.INFO, onClick = { onOpenTab("knowledge") }) }
-            item { SettingsListRow("Release notes", "Changelogs from release tags", Icons.Default.NewReleases, Tone.INFO, onClick = { onOpenTab("release_notes") }) }
-            item { SettingsListRow("Discord", "Panel, pointer, and examples", Icons.Default.Chat, Tone.INFO, onClick = { onOpenTab("discord") }) }
-            item { SettingsListRow("History", "Settings changes and audit reasons", Icons.Default.History, Tone.NEUTRAL, showDivider = false, onClick = { onOpenTab("history") }) }
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(padding),
+            contentPadding = PaddingValues(
+                horizontal = ExpressiveDimens.ScreenHorizontalPadding,
+                vertical = 6.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            item {
+                SectionHeader("Automation")
+                Column(verticalArrangement = Arrangement.spacedBy(ExpressiveDimens.GroupGap)) {
+                    SettingsListRow(
+                        title = "Agent",
+                        subtitle = "Modes and overrides",
+                        icon = Icons.Default.SmartToy,
+                        tone = Tone.INFO,
+                        groupIndex = 0,
+                        groupCount = 3,
+                        onClick = { onOpenTab("agent") },
+                    )
+                    SettingsListRow(
+                        title = "Limits and safety",
+                        subtitle = "Caps, spending and trusted sites",
+                        icon = Icons.Default.Shield,
+                        tone = Tone.SUCCESS,
+                        groupIndex = 1,
+                        groupCount = 3,
+                        onClick = { onOpenTab("limits") },
+                    )
+                    SettingsListRow(
+                        title = "Rollout",
+                        subtitle = "Canary, personas and regression tests",
+                        icon = Icons.Default.RocketLaunch,
+                        tone = Tone.FROST,
+                        groupIndex = 2,
+                        groupCount = 3,
+                        onClick = { onOpenTab("rollout") },
+                    )
+                }
+            }
+
+            item {
+                SectionHeader("Content and integrations")
+                Column(verticalArrangement = Arrangement.spacedBy(ExpressiveDimens.GroupGap)) {
+                    SettingsListRow(
+                        title = "Projects",
+                        subtitle = "Maintainers, repositories and releases",
+                        icon = Icons.Default.Folder,
+                        tone = Tone.INFO,
+                        groupIndex = 0,
+                        groupCount = 4,
+                        onClick = { onOpenTab("projects") },
+                    )
+                    SettingsListRow(
+                        title = "Knowledge",
+                        subtitle = "Coverage and gaps",
+                        icon = Icons.Default.Book,
+                        tone = Tone.INFO,
+                        groupIndex = 1,
+                        groupCount = 4,
+                        onClick = { onOpenTab("knowledge") },
+                    )
+                    SettingsListRow(
+                        title = "Release notes",
+                        subtitle = "Changelogs from release tags",
+                        icon = Icons.Default.NewReleases,
+                        tone = Tone.INFO,
+                        groupIndex = 2,
+                        groupCount = 4,
+                        onClick = { onOpenTab("release_notes") },
+                    )
+                    SettingsListRow(
+                        title = "Discord",
+                        subtitle = "Panel, pointer and examples",
+                        icon = Icons.Default.Chat,
+                        tone = Tone.INFO,
+                        groupIndex = 3,
+                        groupCount = 4,
+                        onClick = { onOpenTab("discord") },
+                    )
+                }
+            }
+
+            item {
+                SectionHeader("Audit")
+                SettingsListRow(
+                    title = "History",
+                    subtitle = "Settings changes and reasons",
+                    icon = Icons.Default.History,
+                    tone = Tone.INFO,
+                    groupIndex = 0,
+                    groupCount = 1,
+                    onClick = { onOpenTab("history") },
+                )
+                Spacer(Modifier.height(16.dp))
+            }
         }
     }
 }
@@ -164,21 +269,49 @@ fun SettingsDetailScreen(
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") } },
-                title = { Text(title) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                title = {
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    )
+                },
             )
         },
     ) { padding ->
         when {
             loading -> SkeletonTicketList(count = 5, modifier = Modifier.padding(padding))
-            error != null -> ErrorInlineCard(error!!, onRetry = { scope.launch { load() } }, modifier = Modifier.padding(padding).padding(16.dp))
-            tab == "projects" -> LazyColumn(modifier = Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp)) {
-                if (projects.isEmpty()) item { EmptyOrErrorPane("No projects", "No projects were returned.") }
-                else items(projects, key = { it.id.value }) { p ->
-                    SettingsListRow(title = p.name, subtitle = listOfNotNull(p.githubRepo, p.releaseSource).joinToString(" · "), icon = Icons.Default.Folder, tone = Tone.INFO)
+            error != null -> ErrorInlineCard(
+                error!!,
+                onRetry = { scope.launch { load() } },
+                modifier = Modifier.padding(padding).padding(horizontal = ExpressiveDimens.ScreenHorizontalPadding, vertical = 12.dp),
+            )
+            tab == "projects" -> LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                contentPadding = PaddingValues(horizontal = ExpressiveDimens.ScreenHorizontalPadding, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(ExpressiveDimens.GroupGap),
+            ) {
+                if (projects.isEmpty()) item { EmptyOrErrorPane("No projects", "No projects were returned.", icon = Icons.Default.Folder) }
+                else itemsIndexed(projects, key = { _, p -> p.id.value }) { idx, p ->
+                    SettingsListRow(
+                        title = p.name,
+                        subtitle = listOfNotNull(p.githubRepo, p.releaseSource).joinToString(" · "),
+                        icon = Icons.Default.Folder,
+                        tone = Tone.INFO,
+                        groupIndex = idx,
+                        groupCount = projects.size,
+                    )
                 }
             }
-            tab == "knowledge" -> LazyColumn(modifier = Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            tab == "knowledge" -> LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                contentPadding = PaddingValues(horizontal = ExpressiveDimens.ScreenHorizontalPadding, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(ExpressiveDimens.GroupGap),
+            ) {
                 if (caps.canManageSupport) {
                     item {
                         PrimaryPillButton(
@@ -191,28 +324,38 @@ fun SettingsDetailScreen(
                                     }
                                 }
                             },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
                         )
                     }
                 }
-                if (articles.isEmpty()) item { EmptyOrErrorPane("No articles", "Knowledge coverage entries appear here.") }
-                else items(articles, key = { it.id }) { a ->
+                if (articles.isEmpty()) item { EmptyOrErrorPane("No articles", "Knowledge coverage entries appear here.", icon = Icons.Default.Book) }
+                else itemsIndexed(articles, key = { _, a -> a.id }) { idx, a ->
                     SettingsListRow(
                         title = a.title,
                         subtitle = listOfNotNull(a.source, if (a.confirmed) "Confirmed" else "Unconfirmed", if (a.excluded) "Excluded" else null).joinToString(" · "),
                         icon = Icons.Default.Book,
                         tone = if (a.excluded) Tone.NOTE else Tone.INFO,
+                        groupIndex = idx,
+                        groupCount = articles.size,
                     )
                 }
             }
-            tab == "release_notes" -> LazyColumn(modifier = Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (notes.isEmpty()) item { EmptyOrErrorPane("No release notes", "Fetched release notes appear here.") }
+            tab == "release_notes" -> LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                contentPadding = PaddingValues(horizontal = ExpressiveDimens.ScreenHorizontalPadding, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (notes.isEmpty()) item { EmptyOrErrorPane("No release notes", "Fetched release notes appear here.", icon = Icons.Default.NewReleases) }
                 else items(notes, key = { it.id }) { n ->
                     FieldDisplayBox("${n.projectName} · ${n.tag}", n.body.take(400))
                 }
             }
-            tab == "history" -> LazyColumn(modifier = Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (history.isEmpty()) item { EmptyOrErrorPane("No changes yet", "Settings audit history appears here.") }
+            tab == "history" -> LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                contentPadding = PaddingValues(horizontal = ExpressiveDimens.ScreenHorizontalPadding, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (history.isEmpty()) item { EmptyOrErrorPane("No changes yet", "Settings audit history appears here.", icon = Icons.Default.History) }
                 else items(history, key = { it.id }) { h ->
                     FieldDisplayBox(
                         label = "${h.key} · ${h.actorName}",
@@ -221,7 +364,11 @@ fun SettingsDetailScreen(
                 }
             }
             else -> Column(
-                modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = ExpressiveDimens.ScreenHorizontalPadding, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 InfoBanner(
@@ -236,10 +383,17 @@ fun SettingsDetailScreen(
                 )
                 FieldDisplayBox("Server state ($title)", rawJson?.take(2400).orEmpty().ifBlank { "No payload returned." })
                 if (tab == "agent" && caps.isAdmin) {
-                    OutlinedTextField(
+                    TextField(
                         value = reason,
                         onValueChange = { reason = it.take(500) },
                         label = { Text("Audit reason (optional, max 500 chars)") },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = SupportTheme.colors.surfaceAlt,
+                            unfocusedContainerColor = SupportTheme.colors.surfaceAlt,
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent,
+                        ),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     PrimaryPillButton(

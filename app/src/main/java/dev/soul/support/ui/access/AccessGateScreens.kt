@@ -191,39 +191,34 @@ fun AccessGateHost(
                         )
                         Surface(
                             color = SupportTheme.colors.surfaceAlt,
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(24.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Column(
-                                modifier = Modifier.padding(vertical = 20.dp, horizontal = 16.dp),
+                                modifier = Modifier.padding(vertical = 22.dp, horizontal = 18.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
                                 Text(
                                     text = authState.userCode,
                                     fontFamily = JetBrainsMonoFontFamily,
-                                    fontSize = 28.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    letterSpacing = 3.sp,
+                                    fontSize = 30.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 3.5.sp,
                                     color = MaterialTheme.colorScheme.onBackground,
                                     textAlign = TextAlign.Center,
                                 )
-                                TextButton(
+                                SecondaryPillButton(
+                                    text = if (copied) "Code copied" else "Copy code",
+                                    icon = if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
                                     onClick = {
                                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                         cm.setPrimaryClip(ClipData.newPlainText("Microsoft code", authState.userCode))
                                         copied = true
                                     },
-                                    modifier = Modifier.heightIn(min = 48.dp).testTag("copy_device_code_button"),
-                                ) {
-                                    Icon(
-                                        imageVector = if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
-                                        contentDescription = if (copied) "Copied" else "Copy code",
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(Modifier.size(8.dp))
-                                    Text(if (copied) "Code copied" else "Copy code")
-                                }
+                                    testTag = "copy_device_code_button",
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
                             }
                         }
                         PrimaryPillButton(
@@ -509,13 +504,11 @@ fun AccessGateHost(
 @Composable
 private fun GateBadge(icon: ImageVector, tone: Tone) {
     val (bg, fg) = toneColors(tone)
-    Box(
-        modifier = Modifier
-            .size(72.dp)
-            .clip(RoundedCornerShape(22.dp))
-            .background(bg),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(36.dp))
-    }
+    dev.soul.support.ui.theme.ScallopIconBadge(
+        icon = icon,
+        backgroundColor = bg,
+        iconTint = fg,
+        sizeDp = 88.dp,
+        iconSizeDp = 38.dp,
+    )
 }

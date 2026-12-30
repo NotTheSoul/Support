@@ -2,38 +2,38 @@ package dev.soul.support.ui.settings
 
 import android.content.Intent
 import android.provider.Settings
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -45,21 +45,21 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.soul.support.R
 import dev.soul.support.core.model.FieldPatch
-import dev.soul.support.core.model.MyStatusInfo
-import dev.soul.support.core.model.NotificationPreferences
 import dev.soul.support.core.model.OAuthGrantInfo
 import dev.soul.support.core.model.PublicNameValidator
 import dev.soul.support.core.model.SupportCapabilities
 import dev.soul.support.core.network.ApiResult
 import dev.soul.support.core.network.BackendEnvironment
 import dev.soul.support.data.support.SupportRepository
-import dev.soul.support.ui.components.FieldDisplayBox
 import dev.soul.support.ui.components.InfoBanner
 import dev.soul.support.ui.components.PrimaryPillButton
 import dev.soul.support.ui.components.SecondaryPillButton
@@ -69,7 +69,12 @@ import dev.soul.support.ui.components.SkeletonTicketList
 import dev.soul.support.ui.components.StatusBadge
 import dev.soul.support.ui.components.Tone
 import dev.soul.support.ui.theme.AppearanceMode
+import dev.soul.support.ui.theme.ExpressiveConnectedToggle
+import dev.soul.support.ui.theme.ExpressiveDimens
+import dev.soul.support.ui.theme.ExpressiveIconCircle
+import dev.soul.support.ui.theme.ScallopInitialsBadge
 import dev.soul.support.ui.theme.SupportTheme
+import dev.soul.support.ui.theme.expressiveGroupShape
 import kotlinx.coroutines.launch
 import java.time.Instant
 
@@ -85,6 +90,7 @@ fun MyStatusScreen(
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf(repository.peekMyStatus()) }
     var publicName by remember { mutableStateOf("") }
+    var accountName by remember { mutableStateOf("") }
     var away by remember { mutableStateOf(status?.awayUntil != null) }
     var awayHours by remember { mutableStateOf("16") }
     var awayNote by remember { mutableStateOf(status?.awayNote.orEmpty()) }
@@ -98,7 +104,10 @@ fun MyStatusScreen(
             awayNote = sr.value.awayNote.orEmpty()
         }
         val nr = repository.getMyPublicName()
-        if (nr is ApiResult.Ok) publicName = nr.value.shownName
+        if (nr is ApiResult.Ok) {
+            publicName = nr.value.shownName
+            accountName = nr.value.accountName
+        }
     }
     LaunchedEffect(Unit) { load(forceRefresh = false) }
 
@@ -109,13 +118,33 @@ fun MyStatusScreen(
         }
     }
 
+    val fieldColors = TextFieldDefaults.colors(
+        focusedContainerColor = SupportTheme.colors.surfaceAlt,
+        unfocusedContainerColor = SupportTheme.colors.surfaceAlt,
+        errorContainerColor = SupportTheme.colors.dangerSurface,
+        focusedIndicatorColor = Color.Transparent,
+        unfocusedIndicatorColor = Color.Transparent,
+        errorIndicatorColor = Color.Transparent,
+        focusedLabelColor = MaterialTheme.colorScheme.primary,
+        unfocusedLabelColor = SupportTheme.colors.mutedInk,
+    )
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") } },
-                title = { Text("My status") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                title = {
+                    Text(
+                        "My status",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    )
+                },
             )
         },
     ) { padding ->
@@ -123,31 +152,125 @@ fun MyStatusScreen(
         if (st == null) {
             SkeletonTicketList(count = 4, modifier = Modifier.padding(padding))
         } else {
+            val isAwayNow = st.awayUntil != null
+            val displayLabel = publicName.trim().ifBlank { accountName.ifBlank { "Staff" } }
             Column(
-                modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = ExpressiveDimens.ScreenHorizontalPadding, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                StatusBadge(if (st.awayUntil != null) "Away" else "Available", if (st.awayUntil != null) Tone.NOTE else Tone.SUCCESS)
-                OutlinedTextField(
-                    value = publicName,
-                    onValueChange = { publicName = it },
-                    label = { Text("Name players see") },
-                    isError = nameError != null,
-                    supportingText = { if (nameError != null) Text(nameError) else Text("Max 32 characters") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = !away, onClick = { away = false }, label = { Text("Available") }, modifier = Modifier.heightIn(min = 48.dp))
-                    FilterChip(selected = away, onClick = { away = true }, label = { Text("Away") }, modifier = Modifier.heightIn(min = 48.dp))
+                // Scalloped avatar hero card matching wireframe Page 21
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(ExpressiveDimens.HeroRadius))
+                        .background(SupportTheme.colors.selectedSurface)
+                        .padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    ScallopInitialsBadge(
+                        name = displayLabel,
+                        backgroundColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        sizeDp = 54.dp,
+                        showStatusDot = true,
+                        statusDotColor = if (isAwayNow) SupportTheme.colors.noteInk else SupportTheme.colors.successInk,
+                        dotBorderColor = SupportTheme.colors.selectedSurface,
+                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = displayLabel,
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "${accountName.ifBlank { "${st.claims} of ${st.maxClaims} claims" }} ·",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = SupportTheme.colors.mutedInk,
+                            )
+                            StatusBadge(
+                                text = if (isAwayNow) "Away" else "Available",
+                                tone = if (isAwayNow) Tone.NOTE else Tone.SUCCESS,
+                                compact = true,
+                            )
+                        }
+                    }
                 }
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    SectionHeader("Public profile")
+                    TextField(
+                        value = publicName,
+                        onValueChange = { publicName = it },
+                        label = { Text("Name players see") },
+                        isError = nameError != null,
+                        singleLine = true,
+                        shape = RoundedCornerShape(18.dp),
+                        colors = fieldColors,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = nameError ?: "Maximum 32 characters",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (nameError != null) SupportTheme.colors.dangerInk else SupportTheme.colors.mutedInk,
+                        )
+                        Text(
+                            text = "${publicName.length}/32",
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                            color = SupportTheme.colors.mutedInk,
+                        )
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SectionHeader("Availability")
+                    ExpressiveConnectedToggle(
+                        items = listOf(false, true),
+                        selectedItem = away,
+                        label = { if (it) "Away" else "Available" },
+                        onSelect = { away = it },
+                    )
+                }
+
                 if (away) {
-                    OutlinedTextField(value = awayHours, onValueChange = { awayHours = it.filter(Char::isDigit) }, label = { Text("Return in (hours)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = awayNote, onValueChange = { awayNote = it }, label = { Text("Team note") }, modifier = Modifier.fillMaxWidth())
-                    InfoBanner("Going away returns your ${st.claims} claim(s) to Up for grabs now. Assigned work stays with you.", Tone.NOTE)
+                    TextField(
+                        value = awayHours,
+                        onValueChange = { awayHours = it.filter(Char::isDigit) },
+                        label = { Text("Return in (hours)") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(18.dp),
+                        colors = fieldColors,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    TextField(
+                        value = awayNote,
+                        onValueChange = { awayNote = it },
+                        label = { Text("Team note") },
+                        shape = RoundedCornerShape(18.dp),
+                        colors = fieldColors,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    InfoBanner(
+                        "Going away returns your ${st.claims} claim(s) to Up for grabs now. Assigned work stays with you.",
+                        Tone.NOTE,
+                    )
                 }
+
                 PrimaryPillButton(
                     text = if (saving) "Saving…" else if (away) "Confirm away" else "Save status",
+                    icon = Icons.Default.Check,
                     enabled = !saving && nameError == null,
                     onClick = {
                         scope.launch {
@@ -168,8 +291,31 @@ fun MyStatusScreen(
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                SettingsListRow("Notifications", "Categories and live update status", Icons.Default.Notifications, Tone.INFO, onClick = onOpenNotifications)
-                SettingsListRow("Account", "Appearance, connected clients, sign out", Icons.Default.Person, Tone.NEUTRAL, showDivider = false, onClick = onOpenAccount)
+
+                Column {
+                    SectionHeader("Preferences")
+                    Column(verticalArrangement = Arrangement.spacedBy(ExpressiveDimens.GroupGap)) {
+                        SettingsListRow(
+                            title = "Notifications",
+                            subtitle = "Categories and live update status",
+                            icon = Icons.Default.Notifications,
+                            tone = Tone.INFO,
+                            groupIndex = 0,
+                            groupCount = 2,
+                            onClick = onOpenNotifications,
+                        )
+                        SettingsListRow(
+                            title = "Account",
+                            subtitle = "Appearance, connected clients and sign out",
+                            icon = Icons.Default.Person,
+                            tone = Tone.INFO,
+                            groupIndex = 1,
+                            groupCount = 2,
+                            onClick = onOpenAccount,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
             }
         }
     }
@@ -197,8 +343,17 @@ fun NotificationsScreen(
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") } },
-                title = { Text("Notifications") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                title = {
+                    Text(
+                        "Notifications",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    )
+                },
             )
         },
     ) { padding ->
@@ -207,8 +362,12 @@ fun NotificationsScreen(
             SkeletonTicketList(count = 5, modifier = Modifier.padding(padding))
         } else {
             Column(
-                modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = ExpressiveDimens.ScreenHorizontalPadding, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 InfoBanner(
                     title = "Foreground-only updates",
@@ -219,7 +378,7 @@ fun NotificationsScreen(
                     title = "Device notification settings",
                     subtitle = "Open Android settings",
                     icon = Icons.Default.Notifications,
-                    tone = Tone.NEUTRAL,
+                    tone = Tone.INFO,
                     onClick = {
                         runCatching {
                             context.startActivity(
@@ -228,16 +387,32 @@ fun NotificationsScreen(
                         }
                     },
                 )
-                SectionHeader("Notify me about")
-                PrefToggle("Assigned tickets", p.assigned) { prefs = p.copy(assigned = it) }
-                PrefToggle("Replies and mentions", p.ownerReply) { prefs = p.copy(ownerReply = it, mention = it) }
-                PrefToggle("New tickets", p.newTicketEnabled) { prefs = p.copy(newTicketEnabled = it) }
-                PrefToggle("Escalations", p.escalation) { prefs = p.copy(escalation = it) }
-                PrefToggle("Release warnings", p.releaseWarning) { prefs = p.copy(releaseWarning = it) }
-                PrefToggle("Overdue reminders", p.overdue) { prefs = p.copy(overdue = it) }
-                PrefToggle("Build and issue results", p.testBuildResult) { prefs = p.copy(testBuildResult = it, issueAlert = it) }
+                Column {
+                    SectionHeader("Notify me about")
+                    val toggles = listOf(
+                        Triple("Assigned tickets", p.assigned) { v: Boolean -> prefs = p.copy(assigned = v) },
+                        Triple("Replies and mentions", p.ownerReply) { v: Boolean -> prefs = p.copy(ownerReply = v, mention = v) },
+                        Triple("New tickets", p.newTicketEnabled) { v: Boolean -> prefs = p.copy(newTicketEnabled = v) },
+                        Triple("Escalations", p.escalation) { v: Boolean -> prefs = p.copy(escalation = v) },
+                        Triple("Release warnings", p.releaseWarning) { v: Boolean -> prefs = p.copy(releaseWarning = v) },
+                        Triple("Overdue reminders", p.overdue) { v: Boolean -> prefs = p.copy(overdue = v) },
+                        Triple("Build and issue results", p.testBuildResult) { v: Boolean -> prefs = p.copy(testBuildResult = v, issueAlert = v) },
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(ExpressiveDimens.GroupGap)) {
+                        toggles.forEachIndexed { idx, (label, checked, onChange) ->
+                            PrefToggleRow(
+                                label = label,
+                                checked = checked,
+                                onChange = onChange,
+                                groupIndex = idx,
+                                groupCount = toggles.size,
+                            )
+                        }
+                    }
+                }
                 PrimaryPillButton(
                     text = if (saving) "Saving…" else "Save preferences",
+                    icon = Icons.Default.Check,
                     enabled = !saving,
                     onClick = {
                         scope.launch {
@@ -251,19 +426,36 @@ fun NotificationsScreen(
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )
+                Spacer(Modifier.height(12.dp))
             }
         }
     }
 }
 
 @Composable
-private fun PrefToggle(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun PrefToggleRow(
+    label: String,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+    groupIndex: Int,
+    groupCount: Int,
+) {
     Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(expressiveGroupShape(groupIndex, groupCount))
+            .background(SupportTheme.colors.surfaceAlt)
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text(label, style = MaterialTheme.typography.bodyLarge)
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.weight(1f),
+        )
         Switch(checked = checked, onCheckedChange = onChange)
     }
 }
@@ -296,56 +488,151 @@ fun AccountScreen(
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") } },
-                title = { Text("Account") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                title = {
+                    Text(
+                        "Account",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    )
+                },
             )
         },
     ) { padding ->
         Column(
-            modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = ExpressiveDimens.ScreenHorizontalPadding, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            FieldDisplayBox("Signed in as", caps.username)
-            FieldDisplayBox("Environment", "${environment.label} · ${environment.host}")
-            SectionHeader("Appearance")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AppearanceMode.entries.forEach { mode ->
-                    FilterChip(
-                        selected = mode == appearanceMode,
-                        onClick = { onSetAppearance(mode) },
-                        label = { Text(mode.label) },
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("appearance_chip_${mode.name.lowercase()}"),
+            // Scalloped hero identity card matching wireframe Page 23
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(ExpressiveDimens.HeroRadius))
+                    .background(SupportTheme.colors.selectedSurface)
+                    .padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                ScallopInitialsBadge(
+                    name = caps.username,
+                    backgroundColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    sizeDp = 52.dp,
+                    showStatusDot = true,
+                    statusDotColor = SupportTheme.colors.successInk,
+                    dotBorderColor = SupportTheme.colors.selectedSurface,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "Signed in as",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = SupportTheme.colors.mutedInk,
+                    )
+                    Text(
+                        caps.username,
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onBackground,
                     )
                 }
             }
-            SettingsListRow(
-                title = "Customize full theme",
-                subtitle = "Colors, AMOLED black, avatars, bubble shape, text size",
-                icon = Icons.Default.Palette,
-                tone = Tone.FROST,
-                onClick = onOpenThemeEditor,
-                testTag = "account_customize_theme_row",
-            )
-            SectionHeader("Connected clients")
-            if (grants.isEmpty()) {
-                Text("No connected external clients.", style = MaterialTheme.typography.bodyMedium, color = SupportTheme.colors.mutedInk)
-            } else {
-                grants.forEach { g ->
-                    SettingsListRow(
-                        title = g.clientName,
-                        subtitle = "${if (g.readOnly) "Read only" else "Read & write"} · ${g.areas.joinToString(", ").ifBlank { g.scope }}",
-                        icon = Icons.Default.Devices,
-                        tone = Tone.INFO,
-                        onClick = { revokeTarget = g },
-                    )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(ExpressiveDimens.GroupOuterRadius))
+                    .background(SupportTheme.colors.surfaceAlt)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    "Environment",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = SupportTheme.colors.mutedInk,
+                )
+                Text(
+                    "${environment.label} · ${environment.host}",
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SectionHeader("Appearance")
+                ExpressiveConnectedToggle(
+                    items = AppearanceMode.entries,
+                    selectedItem = appearanceMode,
+                    label = { it.label },
+                    onSelect = onSetAppearance,
+                    testTagPrefix = "appearance_chip",
+                )
+                SettingsListRow(
+                    title = "Customize full theme",
+                    subtitle = "Colors, AMOLED black, avatars and text size",
+                    icon = Icons.Default.Palette,
+                    tone = Tone.FROST,
+                    onClick = onOpenThemeEditor,
+                    testTag = "account_customize_theme_row",
+                )
+            }
+
+            Column {
+                SectionHeader("Connected clients")
+                if (grants.isEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(ExpressiveDimens.GroupOuterRadius))
+                            .background(SupportTheme.colors.surfaceAlt)
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        ExpressiveIconCircle(
+                            icon = Icons.Default.Devices,
+                            backgroundColor = SupportTheme.colors.selectedSurface,
+                            iconTint = MaterialTheme.colorScheme.primary,
+                            sizeDp = 38.dp,
+                            iconSizeDp = 19.dp,
+                        )
+                        Text(
+                            "No connected external clients",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(ExpressiveDimens.GroupGap)) {
+                        grants.forEachIndexed { idx, g ->
+                            SettingsListRow(
+                                title = g.clientName,
+                                subtitle = "${if (g.readOnly) "Read only" else "Read & write"} · ${g.areas.joinToString(", ").ifBlank { g.scope }}",
+                                icon = Icons.Default.Devices,
+                                tone = Tone.INFO,
+                                groupIndex = idx,
+                                groupCount = grants.size,
+                                onClick = { revokeTarget = g },
+                            )
+                        }
+                    }
                 }
             }
+
+            Spacer(Modifier.height(4.dp))
             SecondaryPillButton(
                 text = "Sign out",
+                icon = Icons.AutoMirrored.Filled.Logout,
                 onClick = onSignOut,
                 testTag = "account_sign_out_button",
                 modifier = Modifier.fillMaxWidth(),
             )
+            Spacer(Modifier.height(12.dp))
         }
     }
 

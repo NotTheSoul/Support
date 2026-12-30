@@ -1256,33 +1256,19 @@ private fun LifecycleEventRow(event: TicketEventItem) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 2.dp),
+            .padding(vertical = 3.dp, horizontal = 12.dp),
         horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier
-                .widthIn(max = 560.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(bg.copy(alpha = 0.72f))
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(13.dp))
-            Text(
-                text = "$cleanSummary$actorSuffix",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
-                color = fg,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            Text(
-                text = MESSAGE_TIME_FMT.format(event.createdAt),
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = fg.copy(alpha = 0.7f),
-            )
-        }
+        Icon(icon, contentDescription = null, tint = fg.copy(alpha = 0.85f), modifier = Modifier.size(14.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = "$cleanSummary$actorSuffix · ${MESSAGE_TIME_FMT.format(event.createdAt)}",
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+            color = SupportTheme.colors.mutedInk,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -1297,15 +1283,23 @@ private fun MessageBubble(
 ) {
     val isRight = msg.authorKind == AuthorKind.STAFF || msg.authorKind == AuthorKind.AGENT || msg.authorKind == AuthorKind.AUTO
     val bubbleRadius = SupportTheme.config.bubbleRadiusDp.dp
+    val tailRadius = 6.dp
+    val bubbleShape = if (msg.internal) {
+        RoundedCornerShape(bubbleRadius)
+    } else if (isRight) {
+        RoundedCornerShape(topStart = bubbleRadius, topEnd = bubbleRadius, bottomStart = bubbleRadius, bottomEnd = tailRadius)
+    } else {
+        RoundedCornerShape(topStart = bubbleRadius, topEnd = bubbleRadius, bottomStart = tailRadius, bottomEnd = bubbleRadius)
+    }
 
     val (bg, fg) = when {
         msg.internal && msg.toAgent -> SupportTheme.colors.frostSurface to SupportTheme.colors.frostInk
         msg.internal -> SupportTheme.colors.noteSurface to SupportTheme.colors.noteInk
-        msg.authorKind == AuthorKind.AGENT -> SupportTheme.colors.frostSurface to MaterialTheme.colorScheme.onBackground
-        msg.authorKind == AuthorKind.AUTO -> SupportTheme.colors.frostSurface.copy(alpha = 0.72f) to MaterialTheme.colorScheme.onBackground
-        msg.authorKind == AuthorKind.STAFF -> SupportTheme.colors.outgoingBubble to MaterialTheme.colorScheme.onBackground
+        msg.authorKind == AuthorKind.AGENT -> SupportTheme.colors.selectedSurface to MaterialTheme.colorScheme.onBackground
+        msg.authorKind == AuthorKind.AUTO -> SupportTheme.colors.selectedSurface.copy(alpha = 0.78f) to MaterialTheme.colorScheme.onBackground
+        msg.authorKind == AuthorKind.STAFF -> SupportTheme.colors.selectedSurface to MaterialTheme.colorScheme.onBackground
         msg.authorKind == AuthorKind.UNKNOWN -> SupportTheme.colors.surfaceAlt to MaterialTheme.colorScheme.onBackground
-        else -> SupportTheme.colors.incomingBubble to MaterialTheme.colorScheme.onBackground
+        else -> SupportTheme.colors.surfaceAlt to MaterialTheme.colorScheme.onBackground
     }
 
     val contactNameResolved = remember(msg.authorName, playerDisplayName) {
@@ -1345,28 +1339,32 @@ private fun MessageBubble(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(SupportTheme.colors.surfaceAlt.copy(alpha = 0.45f))
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
+                .clip(RoundedCornerShape(20.dp))
+                .background(SupportTheme.colors.surfaceAlt)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (sysTag != null) {
-                    StatusBadge(text = sysTag.first, tone = sysTag.second, compact = true)
+                    Text(
+                        text = "${sysTag.first} · ",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                        color = SupportTheme.colors.mutedInk,
+                    )
                 }
                 Text(
                     text = "System · ${MESSAGE_TIME_FMT.format(msg.createdAt)}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
                     color = SupportTheme.colors.mutedInk.copy(alpha = 0.85f),
                 )
             }
             SafeDiscordText(
                 content = msg.content,
-                color = SupportTheme.colors.mutedInk,
-                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 17.sp),
+                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.92f),
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp),
             )
         }
         return
@@ -1378,15 +1376,15 @@ private fun MessageBubble(
     ) {
         Surface(
             color = bg,
-            shape = RoundedCornerShape(bubbleRadius),
+            shape = bubbleShape,
             modifier = Modifier
                 .widthIn(max = 520.dp)
-                .fillMaxWidth(if (msg.internal) 1f else 0.86f)
+                .fillMaxWidth(if (msg.internal) 1f else 0.84f)
                 .clickable(role = Role.Button, onClick = onLongOrMenu),
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),

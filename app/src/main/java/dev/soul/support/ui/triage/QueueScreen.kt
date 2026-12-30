@@ -1,7 +1,8 @@
 package dev.soul.support.ui.triage
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -17,18 +18,22 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -36,8 +41,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
@@ -58,6 +61,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.soul.support.ui.theme.ExpressiveDimens
+import dev.soul.support.ui.theme.ExpressiveMotion
 import dev.soul.support.core.model.QueueView
 import dev.soul.support.core.model.SupportCapabilities
 import dev.soul.support.core.model.TicketFilter
@@ -233,79 +238,99 @@ fun QueueScreen(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0),
-        topBar = {
-            TopAppBar(
-                expandedHeight = 48.dp,
-                windowInsets = WindowInsets(0),
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            "Tickets",
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                            modifier = Modifier.semantics { heading() },
-                        )
-                        if (activeFilter.activeCount > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(SupportTheme.colors.selectedSurface)
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                            ) {
-                                Text(
-                                    "${activeFilter.activeCount} filter${if (activeFilter.activeCount == 1) "" else "s"}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                    color = SupportTheme.colors.selectedInk,
-                                )
-                            }
-                        }
-                    }
-                },
-                actions = {
-                    if (caps.hasFullQueue) {
-                        IconButton(
-                            onClick = onOpenLive,
-                            modifier = Modifier.testTag("queue_live_controls_button"),
-                        ) {
-                            Icon(Icons.Default.SmartToy, contentDescription = "Frost live controls", modifier = Modifier.size(20.dp))
-                        }
-                    }
-                    IconButton(
-                        onClick = { showFilterSheet = true },
-                        modifier = Modifier.testTag("queue_filter_button"),
-                    ) {
-                        Icon(Icons.Default.FilterList, contentDescription = "Filter tickets", modifier = Modifier.size(20.dp))
-                    }
-                },
-            )
-        },
     ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .statusBarsPadding()
                 .padding(padding),
         ) {
-            // Compact pill search bar
+            // Expressive large display header matching wireframe Pages 4, 7, 8
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
-                    .height(38.dp)
-                    .clip(RoundedCornerShape(19.dp))
-                    .background(SupportTheme.colors.surfaceAlt)
-                    .padding(start = 12.dp, end = 4.dp),
+                    .padding(horizontal = ExpressiveDimens.ScreenHorizontalPadding, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(Icons.Default.Search, contentDescription = null, tint = SupportTheme.colors.mutedInk, modifier = Modifier.size(18.dp))
+                Text(
+                    "Tickets",
+                    style = MaterialTheme.typography.displaySmall.copy(
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = (-0.8).sp,
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics { heading() },
+                )
+                if (activeFilter.activeCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(SupportTheme.colors.selectedSurface)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            "${activeFilter.activeCount}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                if (caps.hasFullQueue) {
+                    IconButton(
+                        onClick = onOpenLive,
+                        modifier = Modifier.testTag("queue_live_controls_button"),
+                    ) {
+                        Icon(
+                            Icons.Default.SmartToy,
+                            contentDescription = "Frost live controls",
+                            tint = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(SupportTheme.colors.surfaceAlt)
+                        .clickable(role = Role.Button) { showFilterSheet = true }
+                        .testTag("queue_filter_button"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Default.FilterList,
+                        contentDescription = "Filter tickets",
+                        tint = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+
+            // Expressive full-pill search bar with trailing tune button inside
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = ExpressiveDimens.ScreenHorizontalPadding)
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(SupportTheme.colors.surfaceAlt)
+                    .padding(start = 16.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    Icons.Default.Search,
+                    contentDescription = null,
+                    tint = SupportTheme.colors.mutedInk,
+                    modifier = Modifier.size(20.dp),
+                )
                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     if (searchDraft.isEmpty()) {
                         Text(
                             "Search subject, player or #",
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
+                            style = MaterialTheme.typography.bodyMedium,
                             color = SupportTheme.colors.mutedInk,
                         )
                     }
@@ -313,8 +338,7 @@ fun QueueScreen(
                         value = searchDraft,
                         onValueChange = { searchDraft = it },
                         singleLine = true,
-                        textStyle = MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 13.5.sp,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
                             color = MaterialTheme.colorScheme.onBackground,
                         ),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
@@ -325,66 +349,80 @@ fun QueueScreen(
                 }
                 if (searchDraft.isNotEmpty()) {
                     IconButton(onClick = { searchDraft = "" }) {
-                        Icon(Icons.Default.Close, contentDescription = "Clear search", modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.Close, contentDescription = "Clear search", modifier = Modifier.size(18.dp))
                     }
                 } else {
                     IconButton(onClick = { showFilterSheet = true }) {
-                        Icon(Icons.Default.Tune, contentDescription = "More filters", modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.Tune, contentDescription = "More filters", tint = MaterialTheme.colorScheme.onBackground, modifier = Modifier.size(20.dp))
                     }
                 }
             }
 
-            // Compact queue switcher & quick category chips (persisted in ViewModel + PreferencesStore)
+            Spacer(Modifier.height(10.dp))
+
+            // Morphing connected pill queue switcher & category chips (persisted in ViewModel + PreferencesStore)
+            val chipItems = remember(caps.hasFullQueue, activeFilter.view) {
+                val base = if (caps.hasFullQueue) {
+                    listOf(
+                        QueueView.LIVE to "Live",
+                        QueueView.MINE to "Mine",
+                        QueueView.OPEN to "Open",
+                        QueueView.PENDING to "Pending",
+                        QueueView.RESOLVED to "Solved",
+                        QueueView.UP_FOR_GRABS to "Grabs",
+                    )
+                } else {
+                    listOf(
+                        QueueView.ESCALATED to "Escalated",
+                        QueueView.WATCHING to "Watching",
+                        QueueView.ALL to "All",
+                    )
+                }
+                if (base.any { it.first == activeFilter.view }) {
+                    // Put active view first just like wireframe Pages 4, 7, 8
+                    val activePair = base.first { it.first == activeFilter.view }
+                    listOf(activePair) + base.filterNot { it.first == activeFilter.view }
+                } else {
+                    listOf(activeFilter.view to activeFilter.view.label) + base
+                }
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    .padding(horizontal = ExpressiveDimens.ScreenHorizontalPadding),
+                horizontalArrangement = Arrangement.spacedBy(ExpressiveDimens.GroupGap),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                CompactQueueChip(
-                    label = activeFilter.view.label,
-                    selected = true,
-                    hasDropdown = true,
-                    onClick = { showViewSheet = true },
-                    testTag = "queue_view_switcher_chip",
-                )
-                if (caps.hasFullQueue) {
-                    val quickViews = listOf(
-                        QueueView.UP_FOR_GRABS to "Grabs",
-                        QueueView.MINE to "Mine",
-                        QueueView.LIVE to "Live",
-                        QueueView.OPEN to "Open",
-                        QueueView.PENDING to "Pending",
-                        QueueView.RESOLVED to "Solved",
+                chipItems.forEachIndexed { idx, (view, shortLabel) ->
+                    val isSelected = activeFilter.view == view
+                    val isFirst = idx == 0
+                    val isLast = idx == chipItems.lastIndex && !caps.hasFullQueue
+                    CompactQueueChip(
+                        label = shortLabel,
+                        selected = isSelected,
+                        isFirst = isFirst,
+                        isLast = isLast,
+                        onClick = {
+                            if (isSelected) {
+                                showViewSheet = true
+                            } else {
+                                onFilterChange(activeFilter.copy(view = view, ownershipOverride = null))
+                            }
+                        },
+                        testTag = if (isSelected) "queue_view_switcher_chip" else "queue_chip_${view.name.lowercase()}",
                     )
-                    quickViews.forEach { (view, shortLabel) ->
-                        if (activeFilter.view != view) {
-                            CompactQueueChip(
-                                label = shortLabel,
-                                selected = false,
-                                onClick = { onFilterChange(activeFilter.copy(view = view, ownershipOverride = null)) },
-                                testTag = "queue_chip_${view.name.lowercase()}",
-                            )
-                        }
-                    }
+                }
+                if (caps.hasFullQueue) {
                     CompactQueueChip(
                         label = "Review",
                         selected = false,
+                        isFirst = false,
+                        isLast = true,
                         onClick = onOpenReview,
                         testTag = "queue_chip_review",
                     )
-                } else {
-                    listOf(QueueView.ESCALATED, QueueView.WATCHING, QueueView.ALL).forEach { view ->
-                        if (activeFilter.view != view) {
-                            CompactQueueChip(
-                                label = view.label,
-                                selected = false,
-                                onClick = { onFilterChange(activeFilter.copy(view = view)) },
-                            )
-                        }
-                    }
                 }
             }
 
@@ -396,7 +434,7 @@ fun QueueScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                        .padding(horizontal = ExpressiveDimens.ScreenHorizontalPadding, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     activeFilter.category?.let { cat ->
@@ -421,15 +459,15 @@ fun QueueScreen(
                 OfflineBanner(
                     message = "Reconnecting in ${streamState.retryInSeconds}s.",
                     onRetry = onReconnectSse,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = ExpressiveDimens.ScreenHorizontalPadding, vertical = 4.dp),
                 )
             }
 
-            // Compact sort + incident_hidden indicator
+            // Compact meta row + sort icon matching wireframe Pages 4, 7, 8
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 3.dp),
+                    .padding(horizontal = ExpressiveDimens.ScreenHorizontalPadding, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -438,23 +476,35 @@ fun QueueScreen(
                         QueueView.UP_FOR_GRABS -> "Longest wait first · ${tickets.size} loaded"
                         QueueView.ESCALATED -> "Escalated first · ${tickets.size} loaded"
                         QueueView.LIVE -> "Handled by Frost · ${tickets.size} loaded"
-                        else -> "Updated recently · ${tickets.size} loaded"
+                        else -> "Recently updated · ${tickets.size} loaded"
                     },
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                    style = MaterialTheme.typography.bodySmall,
                     color = SupportTheme.colors.mutedInk,
+                    modifier = Modifier.weight(1f),
                 )
                 if (incidentHidden > 0) {
                     Text(
                         text = "$incidentHidden in incidents",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(RoundedCornerShape(50))
                             .clickable(role = Role.Button, onClick = onOpenIncidents)
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
+                Icon(
+                    imageVector = Icons.Default.Sort,
+                    contentDescription = "Choose queue",
+                    tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button) { showViewSheet = true }
+                        .padding(4.dp)
+                        .size(20.dp),
+                )
             }
 
             PullToRefreshBox(
@@ -468,7 +518,7 @@ fun QueueScreen(
                     error != null && tickets.isEmpty() -> ErrorInlineCard(
                         message = error!!,
                         onRetry = { scope.launch { loadPage(activeFilter, reset = true, forceRefresh = true) } },
-                        modifier = Modifier.padding(12.dp),
+                        modifier = Modifier.padding(ExpressiveDimens.ScreenHorizontalPadding),
                     )
                     tickets.isEmpty() -> EmptyOrErrorPane(
                         title = "No matching tickets",
@@ -491,13 +541,18 @@ fun QueueScreen(
                     )
                     else -> LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 12.dp),
+                        contentPadding = PaddingValues(
+                            start = ExpressiveDimens.ScreenHorizontalPadding,
+                            end = ExpressiveDimens.ScreenHorizontalPadding,
+                            bottom = 16.dp,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(ExpressiveDimens.GroupGap),
                     ) {
-                        items(
+                        itemsIndexed(
                             items = tickets,
-                            key = { it.id.value },
-                            contentType = { "ticket_row" },
-                        ) { ticket ->
+                            key = { _, it -> it.id.value },
+                            contentType = { _, _ -> "ticket_row" },
+                        ) { index, ticket ->
                             val liveTyping = liveTypingByTicket[ticket.id.value]
                             val effectiveUnread = dev.soul.support.core.model.isTicketEffectivelyUnread(
                                 backendUnread = ticket.unread,
@@ -511,8 +566,9 @@ fun QueueScreen(
                                 unreadOverride = effectiveUnread,
                                 liveTypingText = liveTyping?.first,
                                 liveTypingIsAgent = liveTyping?.second == true,
+                                groupIndex = index,
+                                groupCount = tickets.size,
                                 onEditLabels = if (caps.canManageSupport) ({ labelsTarget = ticket }) else null,
-                                // Open ANY ticket directly (solved, Frost-handled, claimed, or unclaimed) without a blocking confirmation modal!
                                 onClick = { onOpenTicket(ticket.id) },
                             )
                         }
@@ -521,13 +577,14 @@ fun QueueScreen(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(12.dp),
+                                        .padding(top = 12.dp, bottom = 6.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     SecondaryPillButton(
                                         text = if (loadingMore) "Loading…" else "Load more",
                                         enabled = !loadingMore,
                                         onClick = { scope.launch { loadPage(activeFilter, reset = false) } },
+                                        modifier = Modifier.fillMaxWidth(),
                                         testTag = "queue_load_more_button",
                                     )
                                 }
@@ -604,38 +661,52 @@ fun QueueScreen(
 private fun CompactQueueChip(
     label: String,
     selected: Boolean,
-    hasDropdown: Boolean = false,
+    isFirst: Boolean = false,
+    isLast: Boolean = false,
     testTag: String? = null,
     onClick: () -> Unit,
 ) {
-    val bg = if (selected) SupportTheme.colors.selectedSurface else SupportTheme.colors.surfaceAlt
-    val fg = if (selected) SupportTheme.colors.selectedInk else MaterialTheme.colorScheme.onBackground.copy(alpha = 0.85f)
-    val borderColor = if (selected) SupportTheme.colors.selectedInk.copy(alpha = 0.25f) else SupportTheme.colors.divider
+    val outer = 22.dp
+    val inner = if (selected) 22.dp else 8.dp
+    val topStart by animateDpAsState(if (isFirst || selected) outer else inner, ExpressiveMotion.dpSpatialSpring, label = "q_ts")
+    val topEnd by animateDpAsState(if (isLast || selected) outer else inner, ExpressiveMotion.dpSpatialSpring, label = "q_te")
+    val bottomStart by animateDpAsState(if (isFirst || selected) outer else inner, ExpressiveMotion.dpSpatialSpring, label = "q_bs")
+    val bottomEnd by animateDpAsState(if (isLast || selected) outer else inner, ExpressiveMotion.dpSpatialSpring, label = "q_be")
+    val bg by animateColorAsState(
+        if (selected) MaterialTheme.colorScheme.primary else SupportTheme.colors.surfaceAlt,
+        ExpressiveMotion.colorSpring,
+        label = "q_bg",
+    )
+    val fg by animateColorAsState(
+        if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onBackground,
+        ExpressiveMotion.colorSpring,
+        label = "q_fg",
+    )
+    val shape = RoundedCornerShape(topStart, topEnd, bottomEnd, bottomStart)
 
     Row(
         modifier = Modifier
-            .minimumInteractiveComponentSize()
+            .heightIn(min = 42.dp)
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(shape)
             .background(bg)
-            .border(0.75.dp, borderColor, RoundedCornerShape(10.dp))
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+            .padding(horizontal = 15.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
+        if (selected) {
+            Icon(Icons.Default.Check, contentDescription = null, tint = fg, modifier = Modifier.size(15.dp))
+        }
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 12.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            style = MaterialTheme.typography.labelLarge.copy(
+                fontSize = 13.5.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
             ),
             color = fg,
             maxLines = 1,
         )
-        if (hasDropdown) {
-            Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
-        }
     }
 }
 
@@ -647,14 +718,14 @@ private fun RemovableMiniChip(
     Row(
         modifier = Modifier
             .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(50))
             .background(SupportTheme.colors.selectedSurface)
             .clickable(role = Role.Button, onClick = onRemove)
-            .padding(horizontal = 8.dp, vertical = 3.dp),
+            .padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), color = SupportTheme.colors.selectedInk)
-        Icon(Icons.Default.Close, contentDescription = "Remove filter $label", tint = SupportTheme.colors.selectedInk, modifier = Modifier.size(12.dp))
+        Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.primary)
+        Icon(Icons.Default.Close, contentDescription = "Remove filter $label", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(12.dp))
     }
 }

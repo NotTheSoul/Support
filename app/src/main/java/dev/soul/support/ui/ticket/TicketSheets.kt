@@ -87,17 +87,28 @@ fun TicketActionsSheet(
     onPlayerControls: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = SupportTheme.colors.surfaceAlt,
+    ) {
+        val total = 2 +
+            (if (detail.access.manage && detail.summary.status != TicketStatus.CLOSED) 2 else 0) +
+            (if (detail.access.manage || detail.access.maintainer) 1 else 0) +
+            (if (caps.canWriteTracker || detail.access.manage) 1 else 0) +
+            (if (detail.access.manage) 2 else 0) +
+            (if (detail.access.fullView && detail.contact != null) 1 else 0)
+        var idx = 0
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 16.dp)
                 .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(dev.soul.support.ui.theme.ExpressiveDimens.GroupGap),
         ) {
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Ticket actions", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Ticket actions", style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold), modifier = Modifier.weight(1f))
                 IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Close") }
             }
             SettingsListRow(
@@ -110,6 +121,8 @@ fun TicketActionsSheet(
                 },
                 icon = Icons.Default.Person,
                 tone = Tone.INFO,
+                groupIndex = idx++,
+                groupCount = total,
                 onClick = { onDismiss(); onOpenOwnership() },
             )
             if (detail.access.manage && detail.summary.status != TicketStatus.CLOSED) {
@@ -118,13 +131,17 @@ fun TicketActionsSheet(
                     subtitle = "Choose a resolution outcome",
                     icon = Icons.Default.CheckCircle,
                     tone = Tone.SUCCESS,
+                    groupIndex = idx++,
+                    groupCount = total,
                     onClick = { onDismiss(); onResolveOrClose() },
                 )
                 SettingsListRow(
                     title = "Snooze",
-                    subtitle = "Until a time or release",
+                    subtitle = "Until a set time or release",
                     icon = Icons.Default.Alarm,
                     tone = Tone.INFO,
+                    groupIndex = idx++,
+                    groupCount = total,
                     onClick = { onDismiss(); onSnooze() },
                 )
             }
@@ -134,6 +151,8 @@ fun TicketActionsSheet(
                     subtitle = "Ask a maintainer",
                     icon = Icons.Default.NorthEast,
                     tone = Tone.INFO,
+                    groupIndex = idx++,
+                    groupCount = total,
                     onClick = { onDismiss(); onEscalate() },
                 )
             }
@@ -142,14 +161,18 @@ fun TicketActionsSheet(
                 subtitle = "Receive relevant updates",
                 icon = Icons.Default.Visibility,
                 tone = Tone.INFO,
+                groupIndex = idx++,
+                groupCount = total,
                 onClick = { onDismiss(); onToggleWatch() },
             )
             if (caps.canWriteTracker || detail.access.manage) {
                 SettingsListRow(
                     title = "File or link issue",
-                    subtitle = "Open GitHub issue draft",
+                    subtitle = "Open a GitHub issue draft",
                     icon = Icons.Default.BugReport,
                     tone = Tone.INFO,
+                    groupIndex = idx++,
+                    groupCount = total,
                     onClick = { onDismiss(); onFileIssue() },
                 )
             }
@@ -159,23 +182,28 @@ fun TicketActionsSheet(
                     subtitle = "Move selected messages to a new ticket",
                     icon = Icons.Default.CallSplit,
                     tone = Tone.INFO,
+                    groupIndex = idx++,
+                    groupCount = total,
                     onClick = { onDismiss(); onSplit() },
                 )
                 SettingsListRow(
                     title = "Merge into another ticket",
-                    subtitle = "Closes this ticket as Duplicate",
+                    subtitle = "Close this ticket as a duplicate",
                     icon = Icons.Default.CallMerge,
                     tone = Tone.NOTE,
+                    groupIndex = idx++,
+                    groupCount = total,
                     onClick = { onDismiss(); onMerge() },
                 )
             }
             if (detail.access.fullView && detail.contact != null) {
                 SettingsListRow(
                     title = "Player and privacy controls",
-                    subtitle = "Block, exports, or deletion",
+                    subtitle = "Block, exports or deletion",
                     icon = Icons.Default.Shield,
                     tone = Tone.DANGER,
-                    showDivider = false,
+                    groupIndex = idx,
+                    groupCount = total,
                     onClick = { onDismiss(); onPlayerControls() },
                 )
             }
@@ -197,17 +225,21 @@ fun OwnershipSheet(
     onDismiss: () -> Unit,
 ) {
     var whisper by remember { mutableStateOf("") }
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = SupportTheme.colors.surfaceAlt,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 16.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Ownership", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Ownership", style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold), modifier = Modifier.weight(1f))
                 IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Close") }
             }
             val ownerSummary = when {
@@ -220,61 +252,86 @@ fun OwnershipSheet(
                 "Current owner: $ownerSummary",
                 style = MaterialTheme.typography.bodyMedium,
                 color = SupportTheme.colors.mutedInk,
+                modifier = Modifier.padding(horizontal = 4.dp),
             )
-            SettingsListRow(
-                title = "Claim for me",
-                icon = Icons.Default.Person,
-                tone = Tone.SUCCESS,
-                onClick = { onDismiss(); onClaim() },
-            )
-            if (canAssignOthers) {
+            Column(verticalArrangement = Arrangement.spacedBy(dev.soul.support.ui.theme.ExpressiveDimens.GroupGap)) {
                 SettingsListRow(
-                    title = "Take over",
-                    subtitle = "End the current owner or ${detail.personaName} flow",
+                    title = "Claim for me",
                     icon = Icons.Default.Person,
-                    tone = Tone.NOTE,
-                    onClick = { onDismiss(); onTakeOver() },
+                    tone = Tone.SUCCESS,
+                    groupIndex = 0,
+                    groupCount = if (canAssignOthers) 2 else 1,
+                    onClick = { onDismiss(); onClaim() },
                 )
-                Text("Assign to", style = MaterialTheme.typography.labelLarge, color = SupportTheme.colors.mutedInk)
+                if (canAssignOthers) {
+                    SettingsListRow(
+                        title = "Take over",
+                        subtitle = "End the current owner or ${detail.personaName} flow",
+                        icon = Icons.Default.Person,
+                        tone = Tone.NOTE,
+                        groupIndex = 1,
+                        groupCount = 2,
+                        onClick = { onDismiss(); onTakeOver() },
+                    )
+                }
+            }
+            if (canAssignOthers) {
+                Text(
+                    "Assign to",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                )
                 if (roster.isEmpty()) {
                     Text(
                         "No staff members loaded yet.",
                         style = MaterialTheme.typography.bodySmall,
                         color = SupportTheme.colors.mutedInk,
+                        modifier = Modifier.padding(horizontal = 4.dp),
                     )
                 } else {
-                    roster.forEach { st ->
-                        SettingsListRow(
-                            title = st.name,
-                            subtitle = if (st.awayUntil != null) "Away · ${st.awayNote.orEmpty()}" else "Available · ${st.claims}/${st.maxClaims} claims",
-                            icon = Icons.Default.Person,
-                            tone = if (st.awayUntil != null) Tone.NOTE else Tone.INFO,
-                            onClick = { onDismiss(); onAssign(st.id.value) },
-                        )
+                    Column(verticalArrangement = Arrangement.spacedBy(dev.soul.support.ui.theme.ExpressiveDimens.GroupGap)) {
+                        roster.forEachIndexed { idx, st ->
+                            SettingsListRow(
+                                title = st.name,
+                                subtitle = if (st.awayUntil != null) "Away · ${st.awayNote.orEmpty()}" else "Available · ${st.claims}/${st.maxClaims} claims",
+                                icon = Icons.Default.Person,
+                                tone = if (st.awayUntil != null) Tone.NOTE else Tone.INFO,
+                                groupIndex = idx,
+                                groupCount = roster.size,
+                                onClick = { onDismiss(); onAssign(st.id.value) },
+                            )
+                        }
                     }
                 }
             }
             OutlinedTextField(
                 value = whisper,
                 onValueChange = { whisper = it },
-                label = { Text("Optional private instructions for ${detail.personaName}") },
+                placeholder = { Text("Optional private instructions for ${detail.personaName}") },
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth(),
             )
-            SettingsListRow(
-                title = "Hand back to ${detail.personaName}",
-                subtitle = "Passes optional whisper instructions",
-                icon = Icons.Default.SmartToy,
-                tone = Tone.FROST,
-                onClick = { onDismiss(); onHandBack(whisper.trim().ifBlank { null }) },
-            )
-            SettingsListRow(
-                title = "Release ticket",
-                subtitle = "Return to Up for grabs",
-                icon = Icons.Default.Inbox,
-                tone = Tone.NEUTRAL,
-                showDivider = false,
-                onClick = { onDismiss(); onRelease() },
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(dev.soul.support.ui.theme.ExpressiveDimens.GroupGap)) {
+                SettingsListRow(
+                    title = "Hand back to ${detail.personaName}",
+                    subtitle = "Passes optional whisper instructions",
+                    icon = Icons.Default.SmartToy,
+                    tone = Tone.FROST,
+                    groupIndex = 0,
+                    groupCount = 2,
+                    onClick = { onDismiss(); onHandBack(whisper.trim().ifBlank { null }) },
+                )
+                SettingsListRow(
+                    title = "Release ticket",
+                    subtitle = "Return to Up for grabs",
+                    icon = Icons.Default.Inbox,
+                    tone = Tone.NEUTRAL,
+                    groupIndex = 1,
+                    groupCount = 2,
+                    onClick = { onDismiss(); onRelease() },
+                )
+            }
         }
     }
 }

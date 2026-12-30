@@ -123,30 +123,58 @@ fun LiveAutomationScreen(
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") } },
-                title = { Text("Live automation") },
+                title = {
+                    Text(
+                        "Live automation",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold),
+                    )
+                },
             )
         },
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = tab == "working", onClick = { tab = "working" }, label = { Text("Working") }, modifier = Modifier.heightIn(min = 48.dp))
-                FilterChip(selected = tab == "paused", onClick = { tab = "paused" }, label = { Text("Paused") }, modifier = Modifier.heightIn(min = 48.dp))
-                FilterChip(selected = tab == "draft", onClick = { tab = "draft" }, label = { Text("Draft ready") }, modifier = Modifier.heightIn(min = 48.dp))
-            }
+            dev.soul.support.ui.theme.ExpressiveConnectedToggle(
+                items = listOf("working", "paused", "draft"),
+                selectedItem = tab,
+                label = {
+                    when (it) {
+                        "paused" -> "Paused"
+                        "draft" -> "Draft ready"
+                        else -> "Working"
+                    }
+                },
+                onSelect = { tab = it },
+                modifier = Modifier.padding(horizontal = dev.soul.support.ui.theme.ExpressiveDimens.ScreenHorizontalPadding, vertical = 8.dp),
+            )
             when {
                 loading -> SkeletonTicketList(count = 5)
                 error != null -> ErrorInlineCard(error!!, onRetry = { scope.launch { load() } }, modifier = Modifier.padding(16.dp))
-                else -> LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+                else -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = dev.soul.support.ui.theme.ExpressiveDimens.ScreenHorizontalPadding,
+                        end = dev.soul.support.ui.theme.ExpressiveDimens.ScreenHorizontalPadding,
+                        top = 4.dp,
+                        bottom = 24.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     if (approvals.isNotEmpty()) {
-                        item { SectionHeader("Waiting for approval", modifier = Modifier.padding(horizontal = 16.dp)) }
-                        items(approvals, key = { it.id }) { a ->
-                            SettingsListRow(
-                                title = a.host,
-                                subtitle = listOfNotNull("Held reply", a.ticketNumber?.toString()).joinToString(" · "),
-                                icon = Icons.Default.Link,
-                                tone = Tone.FROST,
-                                onClick = { selectedApproval = a },
-                            )
+                        item { SectionHeader("Waiting for approval") }
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(dev.soul.support.ui.theme.ExpressiveDimens.GroupGap)) {
+                                approvals.forEachIndexed { idx, a ->
+                                    SettingsListRow(
+                                        title = a.host,
+                                        subtitle = listOfNotNull("Held reply", a.ticketNumber?.toString()).joinToString(" · "),
+                                        icon = Icons.Default.Link,
+                                        tone = Tone.FROST,
+                                        groupIndex = idx,
+                                        groupCount = approvals.size,
+                                        onClick = { selectedApproval = a },
+                                    )
+                                }
+                            }
                         }
                     }
                     if (filtered.isEmpty()) {
@@ -160,33 +188,71 @@ fun LiveAutomationScreen(
                         }
                     } else {
                         items(filtered, key = { it.id.value }) { t ->
-                            Column {
-                                TicketListRow(ticket = t, now = now, onClick = { onOpenTicket(t.id) })
-                                if (caps.canManageSupport) {
+                            androidx.compose.material3.Surface(
+                                color = SupportTheme.colors.surfaceAlt,
+                                shape = androidx.compose.foundation.shape.RoundedCornerShape(22.dp),
+                                onClick = { onOpenTicket(t.id) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
                                     Row(
-                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.Top,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        SecondaryPillButton(
-                                            text = if (t.agentPausedUntil != null) "Resume" else "Pause",
-                                            onClick = {
-                                                scope.launch {
-                                                    repository.setAgentPaused(t.id, t.agentPausedUntil == null)
-                                                    load()
-                                                }
-                                            },
-                                            modifier = Modifier.weight(1f),
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = t.subject,
+                                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold),
+                                                color = MaterialTheme.colorScheme.onBackground,
+                                                maxLines = 1,
+                                            )
+                                            Text(
+                                                text = listOfNotNull(
+                                                    t.number.toString(),
+                                                    t.contactName?.takeIf { it.isNotBlank() },
+                                                    t.status.label,
+                                                ).joinToString(" · "),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = SupportTheme.colors.mutedInk,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                        Text(
+                                            text = dev.soul.support.ui.components.formatRelativeAge(now, t.updatedAt),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = SupportTheme.colors.mutedInk,
                                         )
-                                        PrimaryPillButton(
-                                            text = "Take over",
-                                            onClick = {
-                                                scope.launch {
-                                                    repository.takeOverTicket(t.id)
-                                                    onOpenTicket(t.id)
-                                                }
-                                            },
-                                            modifier = Modifier.weight(1f),
-                                        )
+                                    }
+                                    if (caps.canManageSupport) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            SecondaryPillButton(
+                                                text = if (t.agentPausedUntil != null) "Resume" else "Pause",
+                                                onClick = {
+                                                    scope.launch {
+                                                        repository.setAgentPaused(t.id, t.agentPausedUntil == null)
+                                                        load()
+                                                    }
+                                                },
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            PrimaryPillButton(
+                                                text = "Take over",
+                                                onClick = {
+                                                    scope.launch {
+                                                        repository.takeOverTicket(t.id)
+                                                        onOpenTicket(t.id)
+                                                    }
+                                                },
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -228,20 +294,30 @@ fun LinkApprovalSheet(
     onDismiss: () -> Unit,
 ) {
     var reason by remember { mutableStateOf("") }
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = SupportTheme.colors.surfaceAlt,
+    ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Review link", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                Text("Review link", style = MaterialTheme.typography.headlineSmall.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold), modifier = Modifier.weight(1f))
                 IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Close") }
             }
             StatusBadge("Held · ${item.status}", Tone.NOTE)
             Text(item.host, style = MaterialTheme.typography.headlineSmall)
             FieldDisplayBox("Full destination", item.fullUrl)
             InfoBanner("Approving the last held link may release the entire reply to the player.", Tone.INFO)
-            OutlinedTextField(value = reason, onValueChange = { reason = it }, label = { Text("Reason (optional)") }, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(
+                value = reason,
+                onValueChange = { reason = it },
+                placeholder = { Text("Reason (optional)") },
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 SecondaryPillButton(text = "Deny", onClick = { onDecide("deny", reason.trim().ifBlank { null }) }, modifier = Modifier.weight(1f))
                 PrimaryPillButton(text = "Approve once", onClick = { onDecide("approve_once", reason.trim().ifBlank { null }) }, modifier = Modifier.weight(1.3f))
@@ -283,7 +359,7 @@ fun DraftReviewScreen(
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") } },
-                title = { Text("Draft ready") },
+                title = { Text("Draft ready", style = MaterialTheme.typography.titleLarge.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)) },
             )
         },
     ) { padding ->
@@ -364,25 +440,48 @@ fun ReviewScreen(
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") } },
-                title = { Text("Quality review") },
+                title = {
+                    Text(
+                        "Quality review",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold),
+                    )
+                },
             )
         },
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = status == "open", onClick = { status = "open" }, label = { Text("Open") }, modifier = Modifier.heightIn(min = 48.dp))
-                FilterChip(selected = status == "reviewed", onClick = { status = "reviewed" }, label = { Text("Reviewed") }, modifier = Modifier.heightIn(min = 48.dp))
-            }
+            dev.soul.support.ui.theme.ExpressiveConnectedToggle(
+                items = listOf("open", "reviewed"),
+                selectedItem = status,
+                label = { if (it == "open") "Open" else "Reviewed" },
+                onSelect = { status = it },
+                modifier = Modifier.padding(horizontal = dev.soul.support.ui.theme.ExpressiveDimens.ScreenHorizontalPadding, vertical = 8.dp),
+            )
             when {
                 loading -> SkeletonTicketList(count = 5)
                 error != null -> ErrorInlineCard(error!!, onRetry = { scope.launch { load() } }, modifier = Modifier.padding(16.dp))
                 items.isEmpty() -> EmptyOrErrorPane("No reviews here", "No $status review items are waiting right now.")
-                else -> LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(items, key = { it.id.value }) { r ->
+                else -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = dev.soul.support.ui.theme.ExpressiveDimens.ScreenHorizontalPadding,
+                        end = dev.soul.support.ui.theme.ExpressiveDimens.ScreenHorizontalPadding,
+                        top = 4.dp,
+                        bottom = 24.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(dev.soul.support.ui.theme.ExpressiveDimens.GroupGap),
+                ) {
+                    item {
+                        SectionHeader("Frost replies", modifier = Modifier.padding(bottom = 6.dp))
+                    }
+                    items(items.size, key = { items[it].id.value }) { idx ->
+                        val r = items[idx]
                         SettingsListRow(
                             title = r.messagePreview.ifBlank { "Frost reply" }.take(80),
                             subtitle = listOfNotNull(r.ticketNumber?.toString(), r.source, r.category, r.verdict).joinToString(" · "),
-                            tone = if (r.flaggedBy != null) Tone.NOTE else Tone.FROST,
+                            tone = if (r.flaggedBy != null) Tone.NOTE else Tone.INFO,
+                            groupIndex = idx,
+                            groupCount = items.size,
                             onClick = { activeItem = r; verdict = r.verdict ?: "wrong"; fixNote = r.reviewerNote.orEmpty() },
                         )
                     }
@@ -393,21 +492,70 @@ fun ReviewScreen(
 
     val sel = activeItem
     if (sel != null) {
-        ModalBottomSheet(onDismissRequest = { activeItem = null }) {
+        ModalBottomSheet(
+            onDismissRequest = { activeItem = null },
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            containerColor = SupportTheme.colors.surfaceAlt,
+        ) {
+            val verdicts = listOf("good" to "Good", "wrong" to "Wrong", "harmful" to "Harmful")
             Column(
                 modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("Review ${sel.ticketNumber ?: ""}", style = MaterialTheme.typography.titleLarge)
-                InfoBanner(sel.messagePreview, Tone.FROST)
-                SecondaryPillButton(text = "Open ticket context", onClick = { activeItem = null; onOpenTicket(sel.ticketId) }, modifier = Modifier.fillMaxWidth())
-                listOf("good" to "Good", "wrong" to "Wrong", "harmful" to "Harmful").forEach { (k, label) ->
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        RadioButton(selected = verdict == k, onClick = { verdict = k })
-                        Text(label)
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Review",
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold),
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = { activeItem = null }) { Icon(Icons.Default.Close, contentDescription = "Close") }
+                }
+                androidx.compose.material3.Surface(
+                    color = MaterialTheme.colorScheme.background.copy(alpha = 0.55f),
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(sel.messagePreview.ifBlank { "Frost reply" }, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
+                        Text(listOfNotNull(sel.ticketNumber?.toString(), sel.source, sel.category).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = SupportTheme.colors.mutedInk)
                     }
                 }
-                OutlinedTextField(value = fixNote, onValueChange = { fixNote = it }, label = { Text("Reviewer note") }, modifier = Modifier.fillMaxWidth())
+                SecondaryPillButton(
+                    text = "Open ticket context",
+                    onClick = { activeItem = null; onOpenTicket(sel.ticketId) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    "Verdict",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(dev.soul.support.ui.theme.ExpressiveDimens.GroupGap)) {
+                    verdicts.forEachIndexed { idx, (k, label) ->
+                        val isSel = verdict == k
+                        androidx.compose.material3.Surface(
+                            color = if (isSel) SupportTheme.colors.selectedSurface else MaterialTheme.colorScheme.background.copy(alpha = 0.55f),
+                            shape = dev.soul.support.ui.theme.expressiveGroupShape(idx, verdicts.size, outerRadius = 18.dp, innerRadius = 6.dp),
+                            onClick = { verdict = k },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                RadioButton(selected = isSel, onClick = { verdict = k })
+                                Text(label, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = if (isSel) androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Medium))
+                            }
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = fixNote,
+                    onValueChange = { fixNote = it },
+                    placeholder = { Text("Reviewer note") },
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     SecondaryPillButton(
                         text = "Regression case",

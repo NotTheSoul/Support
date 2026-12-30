@@ -3,7 +3,6 @@ package dev.soul.support.ui.settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -26,25 +24,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -63,18 +59,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.soul.support.ui.components.AvatarInitials
 import dev.soul.support.ui.components.SectionHeader
 import dev.soul.support.ui.components.StatusBadge
 import dev.soul.support.ui.components.Tone
 import dev.soul.support.ui.theme.AppearanceMode
 import dev.soul.support.ui.theme.CustomThemeConfig
+import dev.soul.support.ui.theme.ExpressiveConnectedToggle
+import dev.soul.support.ui.theme.ExpressiveDimens
+import dev.soul.support.ui.theme.ExpressiveIconCircle
+import dev.soul.support.ui.theme.JetBrainsMonoFontFamily
 import dev.soul.support.ui.theme.SupportTheme
 import dev.soul.support.ui.theme.ThemePreset
 import dev.soul.support.ui.theme.ThemePresets
 import dev.soul.support.ui.theme.argbLongToColor
+import dev.soul.support.ui.theme.expressiveGroupShape
 import dev.soul.support.ui.theme.parseHexColorArgb
-import dev.soul.support.ui.theme.readableOnColor
 import dev.soul.support.ui.theme.toArgbLong
 import dev.soul.support.ui.theme.toHexRgb
 import kotlin.math.roundToInt
@@ -98,7 +97,7 @@ private val QuickSwatches = listOf(
     Color(0xFF2F3545), Color(0xFF1E2D28), Color(0xFF2B223B), Color(0xFFFCFDFF),
 )
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ThemeEditorScreen(
     config: CustomThemeConfig,
@@ -116,7 +115,6 @@ fun ThemeEditorScreen(
         contentWindowInsets = WindowInsets(0),
         topBar = {
             TopAppBar(
-                expandedHeight = 48.dp,
                 windowInsets = WindowInsets(0),
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = scheme.background),
                 navigationIcon = {
@@ -150,78 +148,103 @@ fun ThemeEditorScreen(
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
                 .widthIn(max = 680.dp)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
+                .padding(horizontal = ExpressiveDimens.ScreenHorizontalPadding, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Live interactive preview card
             ThemeLivePreviewCard(config = config)
 
-            // Appearance mode + AMOLED toggle
-            SectionHeader("Base mode")
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                AppearanceMode.entries.forEach { mode ->
-                    FilterChip(
-                        selected = config.appearanceMode == mode,
-                        onClick = { onUpdate(config.copy(appearanceMode = mode)) },
-                        label = { Text(mode.label) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("theme_mode_${mode.name.lowercase()}"),
-                    )
-                }
-            }
-            Surface(
-                color = sem.surfaceAlt,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 52.dp)
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("AMOLED pure black", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
-                        Text(
-                            "Uses #000000 background in dark mode",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = sem.mutedInk,
-                        )
-                    }
-                    Switch(
-                        checked = config.amoledBlack,
-                        onCheckedChange = { enabled ->
-                            onUpdate(config.copy(amoledBlack = enabled, backgroundArgb = if (enabled) null else config.backgroundArgb))
-                        },
-                        modifier = Modifier.testTag("theme_amoled_switch"),
-                    )
-                }
+            // Base mode connected pill toggle
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SectionHeader("Base mode")
+                ExpressiveConnectedToggle(
+                    items = AppearanceMode.entries,
+                    selectedItem = config.appearanceMode,
+                    label = { it.label },
+                    onSelect = { mode -> onUpdate(config.copy(appearanceMode = mode)) },
+                    testTagPrefix = "theme_mode",
+                )
             }
 
-            // Presets
-            SectionHeader("Color presets")
+            // AMOLED pure black switch card
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .clip(RoundedCornerShape(ExpressiveDimens.GroupOuterRadius))
+                    .background(sem.surfaceAlt)
+                    .heightIn(min = 66.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                ThemePresets.forEach { preset ->
-                    PresetSwatchCard(
-                        preset = preset,
-                        isDark = sem.isDark,
-                        selected = config.presetId == preset.id && !config.hasCustomOverrides(),
-                        onClick = {
+                ExpressiveIconCircle(
+                    icon = Icons.Default.DarkMode,
+                    backgroundColor = sem.selectedSurface,
+                    iconTint = scheme.primary,
+                    sizeDp = 38.dp,
+                    iconSizeDp = 19.dp,
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "AMOLED pure black",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = scheme.onBackground,
+                    )
+                    Text(
+                        "Use #000000 in dark mode",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = sem.mutedInk,
+                    )
+                }
+                Switch(
+                    checked = config.amoledBlack,
+                    onCheckedChange = { enabled ->
+                        onUpdate(config.copy(amoledBlack = enabled, backgroundArgb = if (enabled) null else config.backgroundArgb))
+                    },
+                    modifier = Modifier.testTag("theme_amoled_switch"),
+                )
+            }
+
+            // 4-up Color presets matching wireframe Page 22
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SectionHeader("Color presets")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ThemePresets.take(4).forEach { preset ->
+                        PresetSwatchCard(
+                            preset = preset,
+                            isDark = sem.isDark,
+                            selected = config.presetId == preset.id && !config.hasCustomOverrides(),
+                            onClick = {
+                                onUpdate(
+                                    config.copy(
+                                        presetId = preset.id,
+                                        primaryArgb = null,
+                                        backgroundArgb = null,
+                                        surfaceAltArgb = null,
+                                        frostArgb = null,
+                                        noteArgb = null,
+                                        outgoingBubbleArgb = null,
+                                        incomingBubbleArgb = null,
+                                    ),
+                                )
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+
+            // Individual color overrides in expressive grouped stack
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                SectionHeader(
+                    title = "Custom colors",
+                    actionLabel = if (config.hasCustomOverrides()) "Clear" else null,
+                    onAction = if (config.hasCustomOverrides()) {
+                        {
                             onUpdate(
                                 config.copy(
-                                    presetId = preset.id,
                                     primaryArgb = null,
                                     backgroundArgb = null,
                                     surfaceAltArgb = null,
@@ -231,47 +254,20 @@ fun ThemeEditorScreen(
                                     incomingBubbleArgb = null,
                                 ),
                             )
-                        },
-                    )
-                }
-            }
+                        }
+                    } else null,
+                )
 
-            // Individual color overrides
-            SectionHeader(
-                title = "Custom colors",
-                actionLabel = if (config.hasCustomOverrides()) "Clear overrides" else null,
-                onAction = if (config.hasCustomOverrides()) {
-                    {
-                        onUpdate(
-                            config.copy(
-                                primaryArgb = null,
-                                backgroundArgb = null,
-                                surfaceAltArgb = null,
-                                frostArgb = null,
-                                noteArgb = null,
-                                outgoingBubbleArgb = null,
-                                incomingBubbleArgb = null,
-                            ),
-                        )
-                    }
-                } else null,
-            )
-
-            Surface(
-                color = sem.surfaceAlt,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    val slots = listOf(
-                        ColorSlot.PRIMARY to (config.primaryArgb?.let(::argbLongToColor) ?: scheme.primary),
-                        ColorSlot.BACKGROUND to (config.backgroundArgb?.let(::argbLongToColor) ?: scheme.background),
-                        ColorSlot.SURFACE to (config.surfaceAltArgb?.let(::argbLongToColor) ?: sem.surfaceAlt),
-                        ColorSlot.OUTGOING to (config.outgoingBubbleArgb?.let(::argbLongToColor) ?: sem.outgoingBubble),
-                        ColorSlot.INCOMING to (config.incomingBubbleArgb?.let(::argbLongToColor) ?: sem.incomingBubble),
-                        ColorSlot.FROST to (config.frostArgb?.let(::argbLongToColor) ?: sem.frostInk),
-                        ColorSlot.NOTE to (config.noteArgb?.let(::argbLongToColor) ?: sem.noteInk),
-                    )
+                val slots = listOf(
+                    ColorSlot.PRIMARY to (config.primaryArgb?.let(::argbLongToColor) ?: scheme.primary),
+                    ColorSlot.BACKGROUND to (config.backgroundArgb?.let(::argbLongToColor) ?: scheme.background),
+                    ColorSlot.SURFACE to (config.surfaceAltArgb?.let(::argbLongToColor) ?: sem.surfaceAlt),
+                    ColorSlot.OUTGOING to (config.outgoingBubbleArgb?.let(::argbLongToColor) ?: sem.outgoingBubble),
+                    ColorSlot.INCOMING to (config.incomingBubbleArgb?.let(::argbLongToColor) ?: sem.incomingBubble),
+                    ColorSlot.FROST to (config.frostArgb?.let(::argbLongToColor) ?: sem.frostInk),
+                    ColorSlot.NOTE to (config.noteArgb?.let(::argbLongToColor) ?: sem.noteInk),
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(ExpressiveDimens.GroupGap)) {
                     slots.forEachIndexed { idx, (slot, color) ->
                         val hasOverride = when (slot) {
                             ColorSlot.PRIMARY -> config.primaryArgb != null
@@ -285,7 +281,9 @@ fun ThemeEditorScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 54.dp)
+                                .clip(expressiveGroupShape(idx, slots.size))
+                                .background(sem.surfaceAlt)
+                                .heightIn(min = 56.dp)
                                 .clickable(role = Role.Button) { editingSlot = slot }
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -293,43 +291,49 @@ fun ThemeEditorScreen(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(30.dp)
+                                    .size(28.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(color)
                                     .border(1.dp, sem.divider, RoundedCornerShape(8.dp)),
                             )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(slot.label, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
-                                    if (hasOverride) {
-                                        StatusBadge("Custom", Tone.INFO, compact = true)
-                                    }
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    slot.label,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+                                    color = scheme.onBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (hasOverride) {
+                                    StatusBadge("Custom", Tone.INFO, compact = true)
                                 }
-                                Text(slot.subtitle, style = MaterialTheme.typography.bodySmall, color = sem.mutedInk)
                             }
                             Text(
                                 color.toHexRgb(),
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontFeatureSettings = "tnum",
+                                ),
                                 color = sem.mutedInk,
                             )
                         }
-                        if (idx < slots.lastIndex) HorizontalDivider(color = sem.divider)
                     }
                 }
             }
 
-            // Shape & Typography sliders
-            SectionHeader("Shape & density")
-            Surface(
-                color = sem.surfaceAlt,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
+            // Shape & Density sliders
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                SectionHeader("Shape & density")
                 Column(
-                    modifier = Modifier.padding(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(ExpressiveDimens.GroupOuterRadius))
+                        .background(sem.surfaceAlt)
+                        .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     SliderRow(
@@ -348,7 +352,7 @@ fun ThemeEditorScreen(
                         label = "Message corner radius",
                         valueLabel = "${config.bubbleRadiusDp} dp",
                         value = config.bubbleRadiusDp.toFloat(),
-                        valueRange = 4f..22f,
+                        valueRange = 4f..24f,
                         onValueChange = { onUpdate(config.copy(bubbleRadiusDp = it.roundToInt())) },
                     )
                     SliderRow(
@@ -368,7 +372,7 @@ fun ThemeEditorScreen(
                 "Changes apply live and are saved automatically on this device.",
                 style = MaterialTheme.typography.bodySmall,
                 color = sem.mutedInk,
-                modifier = Modifier.padding(bottom = 16.dp),
+                modifier = Modifier.padding(bottom = 20.dp),
             )
         }
     }
@@ -425,95 +429,86 @@ fun ThemeEditorScreen(
 private fun ThemeLivePreviewCard(config: CustomThemeConfig) {
     val sem = SupportTheme.colors
     val scheme = MaterialTheme.colorScheme
-    val bubbleShape = RoundedCornerShape(config.bubbleRadiusDp.dp)
+    val r = config.bubbleRadiusDp.dp
+    val tail = (config.bubbleRadiusDp * 0.3f).coerceAtLeast(4f).dp
+    val inShape = RoundedCornerShape(topStart = r, topEnd = r, bottomEnd = r, bottomStart = tail)
+    val outShape = RoundedCornerShape(topStart = r, topEnd = r, bottomStart = r, bottomEnd = tail)
 
-    Surface(
-        color = sem.surfaceAlt,
-        shape = RoundedCornerShape(18.dp),
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, sem.divider, RoundedCornerShape(18.dp)),
+            .clip(RoundedCornerShape(ExpressiveDimens.HeroRadius))
+            .background(sem.surfaceAlt)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            Text(
+                "Live preview",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = scheme.onBackground,
+                modifier = Modifier.weight(1f),
+            )
+            StatusBadge("Open", Tone.SUCCESS, compact = true)
+            StatusBadge("Frost", Tone.NEUTRAL, compact = true)
+            StatusBadge("Urgent", Tone.DANGER, compact = true)
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Surface(
+                color = sem.incomingBubble,
+                shape = inShape,
+                modifier = Modifier.fillMaxWidth(0.76f),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        "Player",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = sem.mutedInk,
+                    )
+                    Text(
+                        "Game freezes on startup.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = scheme.onBackground,
+                    )
+                }
+            }
+            Surface(
+                color = sem.selectedSurface,
+                shape = outShape,
+                modifier = Modifier
+                    .align(Alignment.End)
+                    .fillMaxWidth(0.78f),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        "Support",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = sem.mutedInk,
+                    )
+                    Text(
+                        "Could you attach latest.log?",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = scheme.onBackground,
+                    )
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                AvatarInitials(name = "Steve", tone = Tone.INFO, sizeDp = 36)
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        "Live preview",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = scheme.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        StatusBadge("Open", Tone.SUCCESS, compact = true)
-                        StatusBadge("Frost", Tone.FROST, compact = true)
-                        StatusBadge("Urgent", Tone.DANGER, compact = true)
-                    }
-                }
-                Icon(Icons.Default.Palette, contentDescription = null, tint = scheme.primary, modifier = Modifier.size(18.dp))
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(scheme.background)
-                    .padding(10.dp),
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Surface(color = sem.incomingBubble, shape = bubbleShape, modifier = Modifier.fillMaxWidth(0.76f)) {
-                        Text(
-                            "Player · Game freezes on startup.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = scheme.onBackground,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        )
-                    }
-                    Surface(
-                        color = sem.outgoingBubble,
-                        shape = bubbleShape,
-                        modifier = Modifier
-                            .align(Alignment.End)
-                            .fillMaxWidth(0.74f),
-                    ) {
-                        Text(
-                            "Got it — could you attach latest.log?",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = scheme.onBackground,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Surface(color = sem.frostSurface, shape = bubbleShape, modifier = Modifier.weight(1f)) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(Icons.Default.SmartToy, contentDescription = null, tint = sem.frostInk, modifier = Modifier.size(12.dp))
-                                Text("Frost whisper", style = MaterialTheme.typography.labelSmall, color = sem.frostInk, maxLines = 1)
-                            }
-                        }
-                        Surface(color = sem.noteSurface, shape = bubbleShape, modifier = Modifier.weight(1f)) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(Icons.Default.Lock, contentDescription = null, tint = sem.noteInk, modifier = Modifier.size(12.dp))
-                                Text("Internal note", style = MaterialTheme.typography.labelSmall, color = sem.noteInk, maxLines = 1)
-                            }
-                        }
-                    }
-                }
+                StatusBadge("Frost whisper", Tone.INFO, compact = true)
+                StatusBadge("Internal note", Tone.NOTE, compact = true)
             }
         }
     }
@@ -525,41 +520,35 @@ private fun PresetSwatchCard(
     isDark: Boolean,
     selected: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val bg = if (isDark) preset.darkBackground else preset.lightBackground
+    val sem = SupportTheme.colors
     val primary = if (isDark) preset.darkPrimary else preset.lightPrimary
     val frost = if (isDark) preset.darkFrost else preset.lightFrost
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = bg,
-        modifier = Modifier
-            .width(88.dp)
-            .border(
-                width = if (selected) 2.dp else 1.dp,
-                color = if (selected) primary else SupportTheme.colors.divider,
-                shape = RoundedCornerShape(14.dp),
-            )
+        shape = RoundedCornerShape(18.dp),
+        color = if (selected) sem.selectedSurface else sem.surfaceAlt,
+        modifier = modifier
+            .heightIn(min = 76.dp)
             .clickable(role = Role.Button, onClick = onClick)
             .testTag("theme_preset_${preset.id}"),
     ) {
         Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(modifier = Modifier.size(18.dp).clip(CircleShape).background(primary), contentAlignment = Alignment.Center) {
-                    if (selected) {
-                        Icon(Icons.Default.Check, contentDescription = null, tint = readableOnColor(primary), modifier = Modifier.size(12.dp))
-                    }
-                }
-                Box(modifier = Modifier.size(14.dp).clip(RoundedCornerShape(4.dp)).background(frost))
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(modifier = Modifier.size(18.dp).clip(RoundedCornerShape(6.dp)).background(primary))
+                Box(modifier = Modifier.size(18.dp).clip(RoundedCornerShape(6.dp)).background(frost))
             }
             Text(
                 preset.name,
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                color = readableOnColor(bg),
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                ),
+                color = MaterialTheme.colorScheme.onBackground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -582,7 +571,7 @@ private fun SliderRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(label, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
-            Text(valueLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            Text(valueLabel, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
         }
         Slider(value = value, onValueChange = onValueChange, valueRange = valueRange)
     }
@@ -605,6 +594,7 @@ private fun ColorPickerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = SupportTheme.colors.surfaceAlt,
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -617,7 +607,7 @@ private fun ColorPickerDialog(
                         .background(picked)
                         .border(1.dp, SupportTheme.colors.divider, RoundedCornerShape(8.dp)),
                 )
-                Text(title)
+                Text(title, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold))
             }
         },
         text = {
@@ -625,7 +615,7 @@ private fun ColorPickerDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedTextField(
+                TextField(
                     value = hexInput,
                     onValueChange = { next ->
                         hexInput = next.take(9)
@@ -636,6 +626,13 @@ private fun ColorPickerDialog(
                     },
                     label = { Text("Hex (#RRGGBB)") },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.background,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.background,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 FlowRow(
@@ -670,7 +667,7 @@ private fun ColorPickerDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(picked) }) { Text("Apply") }
+            TextButton(onClick = { onConfirm(picked) }) { Text("Apply", fontWeight = FontWeight.Bold) }
         },
         dismissButton = {
             Row {

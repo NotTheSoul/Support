@@ -98,7 +98,7 @@ fun IncidentsScreen(
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") } },
-                title = { Text("Incidents") },
+                title = { Text("Incidents", style = MaterialTheme.typography.titleLarge.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)) },
                 actions = {
                     if (caps.canManageSupport) {
                         IconButton(onClick = onCreateIncident) { Icon(Icons.Default.Add, contentDescription = "Create incident") }
@@ -108,19 +108,38 @@ fun IncidentsScreen(
         },
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("active" to "Active", "fixed" to "Fixed", "closed" to "Closed", "all" to "All").forEach { (k, label) ->
-                    FilterChip(selected = filter == k, onClick = { filter = k }, label = { Text(label) }, modifier = Modifier.heightIn(min = 48.dp))
-                }
-            }
+            dev.soul.support.ui.theme.ExpressiveConnectedToggle(
+                items = listOf("active", "fixed", "closed", "all"),
+                selectedItem = filter,
+                label = {
+                    when (it) {
+                        "active" -> "Active"
+                        "fixed" -> "Fixed"
+                        "closed" -> "Closed"
+                        else -> "All"
+                    }
+                },
+                onSelect = { filter = it },
+                modifier = Modifier.padding(horizontal = dev.soul.support.ui.theme.ExpressiveDimens.ScreenHorizontalPadding, vertical = 8.dp),
+            )
             when {
                 loading -> SkeletonTicketList(count = 5)
                 error != null -> ErrorInlineCard(error!!, onRetry = { scope.launch { load() } }, modifier = Modifier.padding(16.dp))
-                else -> LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                else -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = dev.soul.support.ui.theme.ExpressiveDimens.ScreenHorizontalPadding,
+                        end = dev.soul.support.ui.theme.ExpressiveDimens.ScreenHorizontalPadding,
+                        top = 6.dp,
+                        bottom = 24.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(dev.soul.support.ui.theme.ExpressiveDimens.GroupGap),
+                ) {
                     if (incidents.isEmpty()) {
-                        item { EmptyOrErrorPane("No incidents", "No $filter incidents right now.", icon = Icons.Default.WarningAmber, tone = Tone.NOTE) }
+                        item { EmptyOrErrorPane("No $filter incidents", "New incidents will appear here when they're reported.", icon = Icons.Default.WarningAmber, tone = Tone.INFO) }
                     } else {
-                        items(incidents, key = { it.id.value }) { inc ->
+                        items(incidents.size, key = { incidents[it].id.value }) { idx ->
+                            val inc = incidents[idx]
                             SettingsListRow(
                                 title = inc.title,
                                 subtitle = buildString {
@@ -130,29 +149,37 @@ fun IncidentsScreen(
                                 },
                                 icon = Icons.Default.WarningAmber,
                                 tone = if (inc.outage) Tone.DANGER else Tone.NOTE,
+                                groupIndex = idx,
+                                groupCount = incidents.size,
                                 onClick = { onOpenIncident(inc.id) },
                             )
                         }
                     }
                     if (candidates.isNotEmpty()) {
-                        item { SectionHeader("Candidates") }
+                        item { SectionHeader("Candidates", modifier = Modifier.padding(top = 12.dp, bottom = 6.dp)) }
                         items(candidates, key = { it.id }) { cand ->
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 6.dp)) {
-                                Text(cand.title, style = MaterialTheme.typography.titleMedium)
-                                Text("${cand.similarCount} similar tickets · ${cand.projectName.orEmpty()}", style = MaterialTheme.typography.bodySmall, color = SupportTheme.colors.mutedInk)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    SecondaryPillButton(
-                                        text = "Dismiss",
-                                        onClick = {
-                                            scope.launch {
-                                                repository.dismissIncidentCandidate(cand.id)
-                                                onShowMessage("Candidate dismissed.")
-                                                load()
-                                            }
-                                        },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    PrimaryPillButton(text = "Review", onClick = onCreateIncident, modifier = Modifier.weight(1f))
+                            androidx.compose.material3.Surface(
+                                color = SupportTheme.colors.surfaceAlt,
+                                shape = androidx.compose.foundation.shape.RoundedCornerShape(22.dp),
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(14.dp)) {
+                                    Text(cand.title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold))
+                                    Text("${cand.similarCount} similar tickets · ${cand.projectName.orEmpty()}", style = MaterialTheme.typography.bodySmall, color = SupportTheme.colors.mutedInk)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        SecondaryPillButton(
+                                            text = "Dismiss",
+                                            onClick = {
+                                                scope.launch {
+                                                    repository.dismissIncidentCandidate(cand.id)
+                                                    onShowMessage("Candidate dismissed.")
+                                                    load()
+                                                }
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        PrimaryPillButton(text = "Review", onClick = onCreateIncident, modifier = Modifier.weight(1f))
+                                    }
                                 }
                             }
                         }
