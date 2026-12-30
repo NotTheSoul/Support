@@ -58,15 +58,15 @@ data class PerfSnapshot(
 class DebugTelemetry(private val context: Context) {
     private val processStartMs = SystemClock.elapsedRealtime()
 
-    private val _snapshot = MutableStateFlow(readStaticAndMemorySnapshot(emptyList(), 0, 0f, 0f, 0, 0))
-    val snapshot: StateFlow<PerfSnapshot> = _snapshot.asStateFlow()
-
-    // Atomic network telemetry (safe to call from OkHttp worker threads)
+    // Atomic network telemetry (safe to call from OkHttp worker threads; initialized before _snapshot)
     private val totalRequests = AtomicInteger(0)
     private val totalErrors = AtomicInteger(0)
     private val totalLatencyMs = AtomicLong(0L)
     private val lastLatencyMs = AtomicLong(0L)
     private val lastEndpoint = AtomicReference("—")
+
+    private val _snapshot = MutableStateFlow(readStaticAndMemorySnapshot(emptyList(), 0, 0f, 0f, 0, 0))
+    val snapshot: StateFlow<PerfSnapshot> = _snapshot.asStateFlow()
 
     // Choreographer state (main thread only)
     private var activeConsumers = 0
