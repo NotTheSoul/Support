@@ -1,0 +1,180 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # README: "It needs Blood 0.0.24". install.sh checks the release archive against SHA256SUMS.txt.
+  BLOOD_VERSION: "0.0.24"
+  ANDROID_PLATFORM: "35"
+  ANDROID_BUILD_TOOLS: "35.0.0"
+  ANDROID_NDK_VERSION: "27.2.12479018"
+
+jobs:
+  build:
+    name: Build support.apk and mock.apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      signing: ${{ steps.signing.outputs.note }}
+      support_artifact: ${{ steps.upload_support.outputs.artifact-id }}
+      mock_artifact: ${{ steps.upload_mock.outputs.artifact-id }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 17 (jar, keytool, apksigner)
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK (platform 35, build-tools, NDK)
+        uses: android-actions/setup-android@v4
+        with:
+          packages: "platforms;android-${{ env.ANDROID_PLATFORM }} build-tools;${{ env.ANDROID_BUILD_TOOLS }} ndk;${{ env.ANDROID_NDK_VERSION }}"
+          accept-android-sdk-licenses: true
+          log-accepted-android-sdk-licenses: false
+
+      - name: Cache Blood toolchain
+        uses: actions/cache@v6
+        with:
+          path: ~/.blood
+          key: blood-${{ env.BLOOD_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Install Clang for the host test build
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v clang >/dev/null || ! command -v ld.lld >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -yqq --no-install-recommends clang lld
+          fi
+          clang --version | sed -n '1p'
+
+      - name: Run Blood tests
+        shell: bash
+        env:
+          BLOOD_TOOLCHAIN: local
+        run: tools/b test --release
+
+      - name: Restore signing key kept in repository secrets
+        id: signing
+        shell: bash
+        env:
+          # Optional: `base64 -w0 build/debug.keystore` from a build made with tools/apk.sh.
+          # tools/apk.sh signs with storepass/keypass "android" and alias "debug".
+          # Without it, each CI run generates a fresh throwaway key, so builds cannot update each other.
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          if [[ -n "$KEYSTORE_BASE64" ]]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > build/debug.keystore
+            echo "note=Signed with the repository keystore secret." >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::KEYSTORE_BASE64 is not set; using a throwaway signing key."
+            echo "note=Throwaway signing key. Updating from another build may require uninstalling the app, which can erase local data." >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build build/support.apk
+        shell: bash
+        run: tools/apk.sh
+
+      - name: Build build/mock.apk
+        shell: bash
+        run: tools/apk.sh --mock
+
+      - name: Verify APKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          bt="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)"
+          for apk in build/support.apk build/mock.apk; do
+            "$bt/apksigner" verify "$apk"
+            "$bt/aapt2" dump badging "$apk" | sed -n '1,2p'
+            ls -lh "$apk"
+          done
+
+      - name: Upload support APK
+        id: upload_support
+        uses: actions/upload-artifact@v7
+        with:
+          name: support-apk-${{ github.run_attempt }}
+          path: build/support.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload mock APK
+        id: upload_mock
+        uses: actions/upload-artifact@v7
+        with:
+          name: mock-apk-${{ github.run_attempt }}
+          path: build/mock.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: Publish latest APKs to GitHub Releases
+    needs: build
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: support-release
+      cancel-in-progress: false
+    steps:
+      - name: Download support APK artifact
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.build.outputs.support_artifact }}
+          path: dist
+
+      - name: Download mock APK artifact
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.build.outputs.mock_artifact }}
+          path: dist
+
+      - name: Create release and attach APKs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNING_NOTE: ${{ needs.build.outputs.signing }}
+        run: |
+          set -euo pipefail
+          head_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)
+          if [[ "$head_sha" != "$GITHUB_SHA" ]]; then
+            echo "::notice::Skipping publication because the branch has moved on."
+            exit 0
+          fi
+          ls -la dist
+          tag="apk-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          gh release create "$tag" dist/support.apk dist/mock.apk \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
+            --title "Support • Build #$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" \
+            --notes "Built from $GITHUB_REF_NAME at $GITHUB_SHA. $SIGNING_NOTE"
+          echo "[Download latest support APK]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest/download/support.apk)" >> "$GITHUB_STEP_SUMMARY"
+          echo "[Download latest mock APK]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest/download/mock.apk)" >> "$GITHUB_STEP_SUMMARY"
