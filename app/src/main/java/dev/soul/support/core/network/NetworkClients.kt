@@ -23,6 +23,7 @@ import java.util.concurrent.TimeUnit
 class NetworkClients(
     private val activeEnvironment: () -> BackendEnvironment,
     private val bearerTokenProvider: () -> Pair<String?, SessionEpoch>,
+    private val onNetworkTelemetry: ((method: String, path: String, durationMs: Long, statusCode: Int, isError: Boolean) -> Unit)? = null,
 ) {
     private val sharedPool = ConnectionPool(5, 5, TimeUnit.MINUTES)
 
@@ -65,6 +66,20 @@ class NetworkClients(
         .followRedirects(false)
         .followSslRedirects(false)
         .addInterceptor(FirstPartyAuthInterceptor(activeEnvironment, bearerTokenProvider))
+        .addInterceptor { chain ->
+            val req = chain.request()
+            val startNs = System.nanoTime()
+            try {
+                val res = chain.proceed(req)
+                val durationMs = (System.nanoTime() - startNs) / 1_000_000L
+                onNetworkTelemetry?.invoke(req.method, req.url.encodedPath, durationMs, res.code, !res.isSuccessful)
+                res
+            } catch (e: Exception) {
+                val durationMs = (System.nanoTime() - startNs) / 1_000_000L
+                onNetworkTelemetry?.invoke(req.method, req.url.encodedPath, durationMs, -1, true)
+                throw e
+            }
+        }
         .build()
 
     val sseClient: OkHttpClient = firstPartyClient.newBuilder()

@@ -18,8 +18,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
@@ -469,6 +471,11 @@ fun AccountScreen(
     appearanceMode: AppearanceMode,
     onSetAppearance: (AppearanceMode) -> Unit,
     onOpenThemeEditor: () -> Unit,
+    debugModeEnabled: Boolean = false,
+    debugOverlayEnabled: Boolean = false,
+    onSetDebugMode: (Boolean) -> Unit = {},
+    onSetDebugOverlay: (Boolean) -> Unit = {},
+    onOpenDebug: () -> Unit = {},
     onSignOut: () -> Unit,
     onBack: () -> Unit,
     onShowMessage: (String) -> Unit,
@@ -580,6 +587,39 @@ fun AccountScreen(
                     onClick = onOpenThemeEditor,
                     testTag = "account_customize_theme_row",
                 )
+            }
+
+            Column {
+                SectionHeader("Developer & debug")
+                Column(verticalArrangement = Arrangement.spacedBy(ExpressiveDimens.GroupGap)) {
+                    val rowCount = if (debugModeEnabled) 3 else 2
+                    PrefToggleRow(
+                        label = "Debug tools & logcat",
+                        checked = debugModeEnabled,
+                        onChange = onSetDebugMode,
+                        groupIndex = 0,
+                        groupCount = rowCount,
+                    )
+                    PrefToggleRow(
+                        label = "On-screen F3 debug overlay",
+                        checked = debugOverlayEnabled,
+                        onChange = onSetDebugOverlay,
+                        groupIndex = 1,
+                        groupCount = rowCount,
+                    )
+                    if (debugModeEnabled) {
+                        SettingsListRow(
+                            title = "Open debug & logs",
+                            subtitle = "Performance, memory, logcat & Pastes.dev upload",
+                            icon = Icons.Default.BugReport,
+                            tone = Tone.INFO,
+                            groupIndex = 2,
+                            groupCount = 3,
+                            onClick = onOpenDebug,
+                            testTag = "account_open_debug_row",
+                        )
+                    }
+                }
             }
 
             Column {

@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import dev.soul.support.AppContainer
+import dev.soul.support.core.debug.LogLevel
 import dev.soul.support.core.model.DiscordText
 import dev.soul.support.core.model.QueueView
 import dev.soul.support.core.model.TicketFilter
@@ -49,6 +50,12 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.Eagerly, BackendEnvironment.PRODUCTION)
 
     val logWordWrap: StateFlow<Boolean> = container.preferencesStore.logWordWrap
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    val debugModeEnabled: StateFlow<Boolean> = container.preferencesStore.debugModeEnabled
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    val debugOverlayEnabled: StateFlow<Boolean> = container.preferencesStore.debugOverlayEnabled
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     private val _localReadTimestamps = MutableStateFlow<Map<String, Long>>(emptyMap())
@@ -101,6 +108,12 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
             }
         }
         viewModelScope.launch {
+            debugModeEnabled.collect { enabled ->
+                if (enabled) container.logcatManager.startCapture()
+                else container.logcatManager.stopCapture()
+            }
+        }
+        viewModelScope.launch {
             authState.collect { st ->
                 if (st is AuthState.Authorized && st.capabilities.canOpenEventStream && isForeground) {
                     startSseIfNeeded()
@@ -143,6 +156,16 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setLogWordWrap(enabled: Boolean) {
         viewModelScope.launch { container.preferencesStore.setLogWordWrap(enabled) }
+    }
+
+    fun setDebugModeEnabled(enabled: Boolean) {
+        container.logcatManager.appendInternal(LogLevel.INFO, "PolyfrostDebug", "Debug tools ${if (enabled) "enabled" else "disabled"}")
+        viewModelScope.launch { container.preferencesStore.setDebugModeEnabled(enabled) }
+    }
+
+    fun setDebugOverlayEnabled(enabled: Boolean) {
+        container.logcatManager.appendInternal(LogLevel.INFO, "PolyfrostDebug", "F3 overlay ${if (enabled) "enabled" else "disabled"}")
+        viewModelScope.launch { container.preferencesStore.setDebugOverlayEnabled(enabled) }
     }
 
     fun markTicketRead(ticketId: TicketId, readThroughMs: Long) {
@@ -279,6 +302,9 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
                 when (evt) {
                     SseStreamState.Connected -> {
                         _streamState.value = StreamBannerState.Connected
+                        if (debugModeEnabled.value) {
+                            container.logcatManager.appendInternal(LogLevel.INFO, "SSE", "Stream connected")
+                        }
                         if (wasDisconnected) {
                             wasDisconnected = false
                             container.repository.emitInvalidation(InvalidationSignal.Resync)
@@ -287,13 +313,22 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
                     is SseStreamState.Reconnecting -> {
                         wasDisconnected = true
                         _streamState.value = StreamBannerState.Reconnecting(evt.retryInSeconds, evt.reason)
+                        if (debugModeEnabled.value) {
+                            container.logcatManager.appendInternal(LogLevel.WARN, "SSE", "Reconnecting in ${evt.retryInSeconds}s: ${evt.reason}")
+                        }
                     }
                     is SseStreamState.Unauthorized -> {
                         _streamState.value = StreamBannerState.Idle
+                        if (debugModeEnabled.value) {
+                            container.logcatManager.appendInternal(LogLevel.ERROR, "SSE", "Unauthorized (${evt.status})")
+                        }
                         if (evt.status == 401) container.auth.handleUnauthorized()
                     }
                     is SseStreamState.Unavailable -> {
                         _streamState.value = StreamBannerState.Unavailable(evt.message)
+                        if (debugModeEnabled.value) {
+                            container.logcatManager.appendInternal(LogLevel.ERROR, "SSE", "Unavailable: ${evt.message}")
+                        }
                     }
                     is SseStreamState.Event -> dispatchSseEvent(evt.sse.event, evt.sse.data)
                 }

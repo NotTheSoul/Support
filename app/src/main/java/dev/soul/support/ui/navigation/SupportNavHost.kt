@@ -115,6 +115,8 @@ import dev.soul.support.ui.settings.SettingsDetailScreen
 import dev.soul.support.ui.settings.SettingsIndexScreen
 import dev.soul.support.ui.settings.StatsScreen
 import dev.soul.support.ui.settings.ThemeEditorScreen
+import dev.soul.support.ui.debug.DebugScreen
+import dev.soul.support.ui.debug.MinecraftDebugOverlay
 import dev.soul.support.ui.theme.AppearanceMode
 import dev.soul.support.ui.theme.CustomThemeConfig
 import dev.soul.support.ui.theme.SupportTheme
@@ -143,6 +145,8 @@ fun PolyfrostSupportRoot(
     val appearanceMode by viewModel.appearanceMode.collectAsStateWithLifecycle()
     val themeConfig by viewModel.themeConfig.collectAsStateWithLifecycle()
     val logWordWrap by viewModel.logWordWrap.collectAsStateWithLifecycle()
+    val debugModeEnabled by viewModel.debugModeEnabled.collectAsStateWithLifecycle()
+    val debugOverlayEnabled by viewModel.debugOverlayEnabled.collectAsStateWithLifecycle()
     val localReadTimestamps by viewModel.localReadTimestamps.collectAsStateWithLifecycle()
     val streamState by viewModel.streamState.collectAsStateWithLifecycle()
     val queueFilter by viewModel.queueFilter.collectAsStateWithLifecycle()
@@ -168,6 +172,11 @@ fun PolyfrostSupportRoot(
                     themeConfig = themeConfig,
                     logWordWrap = logWordWrap,
                     onSetLogWordWrap = viewModel::setLogWordWrap,
+                    debugModeEnabled = debugModeEnabled,
+                    debugOverlayEnabled = debugOverlayEnabled,
+                    onSetDebugMode = viewModel::setDebugModeEnabled,
+                    onSetDebugOverlay = viewModel::setDebugOverlayEnabled,
+                    onOpenExternalUrl = viewModel::openExternalUrl,
                     localReadTimestamps = localReadTimestamps,
                     onMarkTicketRead = viewModel::markTicketRead,
                     streamState = streamState,
@@ -212,6 +221,11 @@ private fun AuthenticatedWorkspace(
     themeConfig: CustomThemeConfig,
     logWordWrap: Boolean,
     onSetLogWordWrap: (Boolean) -> Unit,
+    debugModeEnabled: Boolean,
+    debugOverlayEnabled: Boolean,
+    onSetDebugMode: (Boolean) -> Unit,
+    onSetDebugOverlay: (Boolean) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
     localReadTimestamps: Map<String, Long>,
     onMarkTicketRead: (TicketId, Long) -> Unit,
     streamState: StreamBannerState,
@@ -472,6 +486,8 @@ private fun AuthenticatedWorkspace(
                                 onOpenMyStatus = { navController.navigate(SupportRoutes.MY_STATUS) },
                                 onOpenThemeEditor = { navController.navigate(SupportRoutes.THEME_EDITOR) },
                                 onOpenAccount = { navController.navigate(SupportRoutes.ACCOUNT) },
+                                debugModeEnabled = debugModeEnabled,
+                                onOpenDebug = { navController.navigate(SupportRoutes.DEBUG) },
                             )
                         }
 
@@ -832,6 +848,11 @@ private fun AuthenticatedWorkspace(
                                 appearanceMode = appearanceMode,
                                 onSetAppearance = onSetAppearance,
                                 onOpenThemeEditor = { navController.navigate(SupportRoutes.THEME_EDITOR) },
+                                debugModeEnabled = debugModeEnabled,
+                                debugOverlayEnabled = debugOverlayEnabled,
+                                onSetDebugMode = onSetDebugMode,
+                                onSetDebugOverlay = onSetDebugOverlay,
+                                onOpenDebug = { navController.navigate(SupportRoutes.DEBUG) },
                                 onSignOut = onSignOut,
                                 onBack = { navController.popBackStack() },
                                 onShowMessage = onShowMessage,
@@ -847,9 +868,35 @@ private fun AuthenticatedWorkspace(
                                 onShowMessage = onShowMessage,
                             )
                         }
+
+                        composable(SupportRoutes.DEBUG) {
+                            DebugScreen(
+                                telemetry = container.debugTelemetry,
+                                logcatManager = container.logcatManager,
+                                envLabel = env.label,
+                                streamState = streamState,
+                                debugOverlayEnabled = debugOverlayEnabled,
+                                logWordWrap = logWordWrap,
+                                onToggleOverlay = onSetDebugOverlay,
+                                onToggleWordWrap = onSetLogWordWrap,
+                                onOpenUrl = onOpenExternalUrl,
+                                onBack = { navController.popBackStack() },
+                                onShowMessage = onShowMessage,
+                            )
+                        }
                     }
                 }
             }
+        }
+
+        // Global click-through Minecraft F3-style debug overlay across every screen
+        if (debugOverlayEnabled) {
+            MinecraftDebugOverlay(
+                telemetry = container.debugTelemetry,
+                currentRoute = currentRoute,
+                envLabel = env.label,
+                streamState = streamState,
+            )
         }
 
         // Discord-style floating top in-app notification banner (never covers bottom composer/nav)

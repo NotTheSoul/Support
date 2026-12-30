@@ -26,6 +26,8 @@ class PreferencesStore(private val context: Context) {
     private val keyLastQueueView = stringPreferencesKey("last_queue_view")
     private val keyLogWordWrap = booleanPreferencesKey("log_word_wrap")
     private val keyLocalReadTimestamps = stringPreferencesKey("local_read_timestamps")
+    private val keyDebugModeEnabled = booleanPreferencesKey("debug_mode_enabled")
+    private val keyDebugOverlayEnabled = booleanPreferencesKey("debug_overlay_enabled")
 
     val appearanceMode: Flow<AppearanceMode> = context.supportPrefsDataStore.data.map { prefs ->
         val raw = prefs[keyAppearance]
@@ -53,6 +55,14 @@ class PreferencesStore(private val context: Context) {
 
     val logWordWrap: Flow<Boolean> = context.supportPrefsDataStore.data.map { prefs ->
         prefs[keyLogWordWrap] ?: false
+    }
+
+    val debugModeEnabled: Flow<Boolean> = context.supportPrefsDataStore.data.map { prefs ->
+        prefs[keyDebugModeEnabled] ?: false
+    }
+
+    val debugOverlayEnabled: Flow<Boolean> = context.supportPrefsDataStore.data.map { prefs ->
+        prefs[keyDebugOverlayEnabled] ?: false
     }
 
     val localReadTimestamps: Flow<Map<String, Long>> = context.supportPrefsDataStore.data.map { prefs ->
@@ -84,6 +94,20 @@ class PreferencesStore(private val context: Context) {
 
     suspend fun setLogWordWrap(enabled: Boolean) {
         context.supportPrefsDataStore.edit { it[keyLogWordWrap] = enabled }
+    }
+
+    suspend fun setDebugModeEnabled(enabled: Boolean) {
+        context.supportPrefsDataStore.edit {
+            it[keyDebugModeEnabled] = enabled
+            if (!enabled) it[keyDebugOverlayEnabled] = false
+        }
+    }
+
+    suspend fun setDebugOverlayEnabled(enabled: Boolean) {
+        context.supportPrefsDataStore.edit {
+            it[keyDebugOverlayEnabled] = enabled
+            if (enabled) it[keyDebugModeEnabled] = true
+        }
     }
 
     suspend fun markTicketRead(scopeKey: String, readThroughMs: Long) {

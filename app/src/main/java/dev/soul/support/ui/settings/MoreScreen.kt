@@ -75,6 +75,8 @@ fun MoreScreen(
     onOpenMyStatus: () -> Unit,
     onOpenThemeEditor: () -> Unit,
     onOpenAccount: () -> Unit,
+    debugModeEnabled: Boolean = false,
+    onOpenDebug: () -> Unit = {},
 ) {
     val investigateRows = buildList {
         if (caps.hasFullQueue) add(MoreRowSpec("Incidents", Icons.Default.WarningAmber, Tone.NEUTRAL, "more_incidents_row", onOpenIncidents))
@@ -89,6 +91,7 @@ fun MoreScreen(
         }
         if (caps.canViewStats) add(MoreRowSpec("Statistics", Icons.Default.BarChart, Tone.NEUTRAL, "more_stats_row", onOpenStats))
         if (caps.canReadSettings) add(MoreRowSpec("Support settings", Icons.Default.Settings, Tone.NEUTRAL, "more_settings_row", onOpenSettings))
+        if (debugModeEnabled) add(MoreRowSpec("Debug & logs", Icons.Default.BugReport, Tone.FROST, "more_debug_row", onOpenDebug))
     }
 
     Scaffold(

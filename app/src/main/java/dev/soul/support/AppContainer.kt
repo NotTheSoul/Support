@@ -6,6 +6,9 @@ import dev.soul.support.core.network.BackendEnvironment
 import dev.soul.support.core.network.NetworkClients
 import dev.soul.support.core.network.PolyfrostApiService
 import dev.soul.support.core.network.SupportSseClient
+import dev.soul.support.core.debug.AppLogcatManager
+import dev.soul.support.core.debug.DebugTelemetry
+import dev.soul.support.core.debug.LogLevel
 import dev.soul.support.core.session.AuthStateMachine
 import dev.soul.support.core.session.KeystoreVault
 import dev.soul.support.core.session.PreferencesStore
@@ -24,13 +27,28 @@ class AppContainer(context: Context) {
 
     private val apiCache = ConcurrentHashMap<String, PolyfrostApiService>()
 
+    val debugTelemetry = DebugTelemetry(appContext)
+
     lateinit var auth: AuthStateMachine
         private set
 
     val networkClients: NetworkClients = NetworkClients(
         activeEnvironment = { if (::auth.isInitialized) auth.currentEnvironment() else BackendEnvironment.PRODUCTION },
         bearerTokenProvider = { if (::auth.isInitialized) auth.currentCredentials() else (null to dev.soul.support.core.model.SessionEpoch(0L)) },
+        onNetworkTelemetry = { method, path, durationMs, statusCode, isError ->
+            debugTelemetry.recordNetworkCall(method, path, durationMs, isError)
+            if (::logcatManager.isInitialized && (isError || statusCode >= 400)) {
+                logcatManager.appendInternal(
+                    if (statusCode >= 500 || statusCode < 0) LogLevel.ERROR else LogLevel.WARN,
+                    "NetAPI",
+                    "$method $path -> $statusCode (${durationMs}ms)",
+                )
+            }
+        },
     )
+
+    lateinit var logcatManager: AppLogcatManager
+        private set
 
     lateinit var repository: SupportRepository
         private set
@@ -47,6 +65,7 @@ class AppContainer(context: Context) {
         dev.soul.support.core.session.MicrosoftAuthClient(networkClients.publicClient)
 
     init {
+        logcatManager = AppLogcatManager(appContext, networkClients.publicClient)
         auth = AuthStateMachine(
             vault = vault,
             microsoftAuth = microsoftAuth,
