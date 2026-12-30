@@ -39,6 +39,8 @@ pub struct Data {
     sending: Vec<Sending>
     /// What Frost is doing in a ticket right now, by ticket, and when it said so.
     steps: Map<str, str>
+    /// When each ticket was last read, by ticket id, in milliseconds since 1970.
+    read: Map<str, str>
     /// Pictures by address: the phone's own number for each, its size, and whether it's still coming.
     photos: Vec<Photo>
     live: bool
@@ -61,7 +63,7 @@ pub const P_REPORTS: u64 = 24
 pub const P_ISSUES: u64 = 26
 
 pub fn Data.new() -> Data {
-    Data { docs: [], me: json_nil(), perms: 0, user: 0, busy: [], sending: [], steps: Map.new<str, str>(), photos: [], live: false, retry: 0.0, env: "", none: json_nil() }
+    Data { docs: [], me: json_nil(), perms: 0, user: 0, busy: [], sending: [], steps: Map.new<str, str>(), read: Map.new<str, str>(), photos: [], live: false, retry: 0.0, env: "", none: json_nil() }
 }
 
 pub fn Data.can(d: Data, bit: u64) -> bool { (d.perms & 1) != 0 || (d.perms >> bit) & 1 == 1 }

@@ -44,6 +44,15 @@ pub fn App.act(mut a: App, what: str, id: str) {
             a.ui.set("pics:$t", kept)
         },
         "allow pictures" => a.out.push(.AskPictures),
+        "read ticket" => {
+            let t: view J = a.d.doc(ticket_path(id, ""))
+            let through: i64 = read_through(t)
+            if through > 0 && through > a.d.read_of(id) {
+                a.d.read.insert(id.clone(), "$through")
+                a.settings.set("read:$id", json_num(through))
+                a.keep()
+            }
+        },
         _ => a.act_more(what, id),
     }
 }

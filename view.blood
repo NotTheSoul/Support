@@ -153,8 +153,8 @@ pub fn build_state(b: J) -> str {
 // ── reading a file ──────────────────────────────────────────────────────────────────────────
 
 /// A file cut into rows as wide as the screen. `rows`: from, to, and the line's number if it starts one.
-pub struct Reader { path: str, rev: u64, cols: u64, rows: Vec<(u64, u64, u64)>, find: str, hits: Vec<u64>, at: u64 }
-pub fn no_reader() -> Reader { Reader { path: "", rev: 0, cols: 0, rows: [], find: "", hits: [], at: 0 } }
+pub struct Reader { path: str, rev: u64, cols: u64, wrap: bool, rows: Vec<(u64, u64, u64)>, find: str, hits: Vec<u64>, at: u64 }
+pub fn no_reader() -> Reader { Reader { path: "", rev: 0, cols: 0, wrap: false, rows: [], find: "", hits: [], at: 0 } }
 
 pub fn cut_rows(s: str, cols: u64) -> Vec<(u64, u64, u64)> {
     let out: Vec<(u64, u64, u64)> = []
@@ -175,6 +175,44 @@ pub fn cut_rows(s: str, cols: u64) -> Vec<(u64, u64, u64)> {
             out.push((a, b, if first { line } else { 0 }))
             first = false
             a = b
+        }
+        line += 1
+        i += 1
+        from = i
+    }
+    out
+}
+/// A file wrapped at word breaks as wide as the screen. Long words are cut.
+pub fn wrap_rows(s: str, cols: u64) -> Vec<(u64, u64, u64)> {
+    let out: Vec<(u64, u64, u64)> = []
+    let from: u64 = 0
+    let line: u64 = 1
+    let i: u64 = 0
+    let n: u64 = s.len()
+    while from < n {
+        while i < n && s.byte(i) != 10 { i += 1 }
+        let to: u64 = if i > from && s.byte(i - 1) == 13 { i - 1 } else { i }
+        let a: u64 = from
+        let first: bool = true
+        while first || a < to {
+            // A tab is drawn four wide.
+            let room: u64 = cols
+            for j in a..std.num.min(to, a + cols) { if s.byte(j) == 9 && room > 12 { room -= 3 } }
+            let b: u64 = s.floor_char_boundary(std.num.min(to, a + room))
+            if b < to {
+                let cut: u64 = 0
+                let solid: bool = false
+                for j in a..b {
+                    let c: u8 = s.byte(j)
+                    if c == 32 || c == 9 { if solid { cut = j + 1 } } else { solid = true }
+                }
+                if cut > a { b = cut }
+            }
+            out.push((a, b, if first { line } else { 0 }))
+            first = false
+            a = b
+            // Spaces where the line broke don't start the next one.
+            while a < to && (s.byte(a) == 32 || s.byte(a) == 9) { a += 1 }
         }
         line += 1
         i += 1
@@ -229,6 +267,9 @@ pub fn page_file(mut u: Ui, d: Data, p: Page) needs { Canvas } {
     u.y = u.from
     if !ready { u.y += 8.0; if d.bad(path).is_empty() { u.ghosts(6, 40.0) } else { u.failed(d, path) }; return }
     u.search("rd.find", "Find in the file")
+    u.gap(4.0)
+    let wrap: bool = u.on("rd.wrap")
+    if u.tags("rd.wrap", ["1"], ["Wrap text"], [wrap]) is .Some(x) { let _ = x; u.flip("rd.wrap"); u.acts.push(.Keep) }
     let size: f32 = 11.5
     let cw: f32 = u.width("MMMMMMMMMM", size, MONO_) / 10.0
     let gut: f32 = 40.0
@@ -237,7 +278,7 @@ pub fn page_file(mut u: Ui, d: Data, p: Page) needs { Canvas } {
     if d.find(path) is .Some(i) { rev = d.docs[i].rev }
     let s: view str = d.doc(path).text
     let k: Reader = std.mem.replace(mut u.reader, no_reader())
-    if k.path != path || k.rev != rev || k.cols != cols { k = Reader { path: path.clone(), rev, cols, rows: cut_rows(s, cols), find: "", hits: [], at: 0 } }
+    if k.path != path || k.rev != rev || k.cols != cols || k.wrap != wrap { k = Reader { path: path.clone(), rev, cols, wrap, rows: if wrap { wrap_rows(s, cols) } else { cut_rows(s, cols) }, find: "", hits: [], at: 0 } }
     let word: str = u.get("rd.find").trim()
     let lead: f32 = 16.5 * l.font
     let jump: bool = false
@@ -394,4 +435,11 @@ test "files in rows" {
     assert r[1].0 == 4 && r[1].1 == 6 && r[1].2 == 0
     assert r[2].0 == r[2].1 && r[2].2 == 2
     assert r[3].0 == 9 && r[3].1 == 11 && r[3].2 == 3
+}
+test "wrapped files in rows" {
+    let r: Vec<(u64, u64, u64)> = wrap_rows("hello world\nabcdef", 6)
+    assert r.len() == 3
+    assert r[0].0 == 0 && r[0].1 == 6 && r[0].2 == 1
+    assert r[1].0 == 6 && r[1].1 == 11 && r[1].2 == 0
+    assert r[2].0 == 12 && r[2].1 == 18 && r[2].2 == 2
 }

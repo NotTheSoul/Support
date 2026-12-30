@@ -88,6 +88,14 @@ pub fn App.open(mut a: App, server: str, settings: str, session: str, drafts: st
     let tab: str = a.settings.s("tab").to_owned()
     if tab == "tickets" || tab == "feed" { a.tab = move tab }
     if !a.settings.s("queue").is_empty() { a.ui.set("queue", a.settings.s("queue").to_owned()) }
+    for i in 0..a.settings.keys.len() {
+        let k: str = a.settings.keys[i].clone()
+        if k.starts_with("read:") {
+            let ms: i64 = number(a.settings.kids[i].text.clone()).to_i64()
+            if ms > 0 { a.d.read.insert(k[5..].clone(), "$ms") }
+        }
+    }
+    if a.settings.b("wrap") { a.ui.set("rd.wrap", "1") }
     let d: J = parsed(drafts)
     for i in 0..d.keys.len() { a.ui.set("say:${d.keys[i]}", d.kids[i].text) }
     a.relook()
@@ -123,6 +131,7 @@ pub fn App.keep(mut a: App) {
     a.settings.set("theme", a.ui.theme.clone())
     a.settings.set("tab", json_say(a.tab))
     a.settings.set("queue", json_say(a.ui.get("queue").to_owned()))
+    a.settings.set("wrap", json_flag(a.ui.on("rd.wrap")))
     a.out.push(.Keep { key: "settings", value: a.settings.write() })
 }
 fn App.keep_drafts(mut a: App) {
@@ -788,7 +797,6 @@ fn App.draw_nav(mut a: App) needs { Canvas } {
     let words: [str; 4] = ["Home", "Tickets", "Feed", "More"]
     let icons: [u32; 4] = [I_HOUSE, I_INBOX, I_BELL, I_LAYOUT_GRID]
     let w: f32 = a.ui.w / 4.0
-    let more: bool = !a.d.doc("/feed").items().is_empty()
     for i in 0..4u64 {
         let x: f32 = w * i.to_f32()
         let me: u64 = key_s("nav", names[i])
@@ -798,7 +806,6 @@ fn App.draw_nav(mut a: App) needs { Canvas } {
         let pw: f32 = 34.0 + 24.0 * k
         Canvas.rect(x + w / 2.0 - pw / 2.0, y + 9.0, pw, 30.0, 15.0, faint(l.pick, k))
         Canvas.icon(icons[i], x + w / 2.0 - 10.5, y + 13.5, 21.0, mix(l.dim, l.on_pick, k))
-        if i == 2 && more && !on { Canvas.rect(x + w / 2.0 + 6.0, y + 11.0, 8.0, 8.0, 4.0, l.main) }
         a.ui.mid(words[i], x + w / 2.0, y + 51.0, 11.0, if on { BOLD } else { MED }, MID, if on { l.ink } else { l.dim })
     }
 }

@@ -28,6 +28,19 @@ pub fn Data.summary(d: Data, id: str) -> view J {
 }
 pub fn Data.ticket(d: Data, id: str) -> view J { let p: str = ticket_path(id, ""); if d.has(p) { d.doc(p) } else { d.summary(id) } }
 
+/// A backend time as milliseconds since 1970. 0 when it isn't a date.
+pub fn ms_of(s: str) -> i64 { let t: f64 = iso(s); if t <= 0.0 { 0 } else { std.f64.round(t * 1000.0).to_i64() } }
+/// The newest server time seen in a ticket: when it changed, or when its latest message was written.
+pub fn read_through(t: J) -> i64 {
+    let latest: i64 = ms_of(t.o("updated_at"))
+    for m in t.l("messages") { let at: i64 = ms_of(m.o("created_at")); if at > latest { latest = at } }
+    latest
+}
+/// When this ticket was last read on the phone, in milliseconds since 1970.
+pub fn Data.read_of(d: Data, id: str) -> i64 { if d.read.get_view(id) is .Some(s) { return number(s.to_owned()).to_i64() }; 0 }
+/// Whether a ticket should show as unread. Until it's read here, the backend has the final word.
+pub fn Data.unread(d: Data, t: J) -> bool { let id: str = t.o("id"); if d.read.contains(id) { return read_through(t) > d.read_of(id) }; t.b("unread") }
+
 /// Messages and events in one order, with events that belong to a message folded into it.
 pub fn talk_of(d: Data, t: J, now: f64) -> Vec<Line> needs { Canvas } {
     let out: Vec<Line> = []
@@ -118,6 +131,7 @@ pub fn page_ticket(mut u: Ui, d: Data, p: Page) needs { Canvas } {
         if d.bad(path).is_empty() { u.talk_ghosts() } else { u.y = u.from + 10.0; u.failed(d, path) }
         return
     }
+    if read_through(t) > 0 && d.unread(t) { u.acts.push(.Do { what: "read ticket", id: id.clone() }) }
     let rev: u64 = 0
     for q in ["", "/projects", "/staff"] { if d.find(if q.is_empty() { path.clone() } else { q.clone() }) is .Some(i) { rev = rev * 4096 + d.docs[i].rev } }
     if u.talk.ticket != id || u.talk.rev != rev { u.talk = Talk { ticket: id.clone(), rev, lines: talk_of(d, t, u.now) } }
