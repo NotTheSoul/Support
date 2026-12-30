@@ -63,6 +63,8 @@ import dev.soul.support.ui.components.SectionHeader
 import dev.soul.support.ui.components.StatusBadge
 import dev.soul.support.ui.components.Tone
 import dev.soul.support.ui.theme.AppearanceMode
+import dev.soul.support.ui.theme.CatppuccinThemePresets
+import dev.soul.support.ui.theme.CoreThemePresets
 import dev.soul.support.ui.theme.CustomThemeConfig
 import dev.soul.support.ui.theme.ExpressiveConnectedToggle
 import dev.soul.support.ui.theme.ExpressiveDimens
@@ -70,7 +72,6 @@ import dev.soul.support.ui.theme.ExpressiveIconCircle
 import dev.soul.support.ui.theme.JetBrainsMonoFontFamily
 import dev.soul.support.ui.theme.SupportTheme
 import dev.soul.support.ui.theme.ThemePreset
-import dev.soul.support.ui.theme.ThemePresets
 import dev.soul.support.ui.theme.argbLongToColor
 import dev.soul.support.ui.theme.expressiveGroupShape
 import dev.soul.support.ui.theme.parseHexColorArgb
@@ -204,32 +205,62 @@ fun ThemeEditorScreen(
                 )
             }
 
-            // 4-up Color presets matching wireframe Page 22
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // All color presets (Core 8 incl. Graphite + Catppuccin 4)
+            fun selectPreset(preset: ThemePreset) {
+                val targetMode = when (preset.id) {
+                    "catppuccin_latte" -> AppearanceMode.LIGHT
+                    "catppuccin_frappe", "catppuccin_macchiato", "catppuccin_mocha" -> AppearanceMode.DARK
+                    else -> config.appearanceMode
+                }
+                val keepAmoled = if (preset.id == "polyfrost") config.amoledBlack else false
+                onUpdate(
+                    config.copy(
+                        presetId = preset.id,
+                        appearanceMode = targetMode,
+                        amoledBlack = keepAmoled,
+                        primaryArgb = null,
+                        backgroundArgb = null,
+                        surfaceAltArgb = null,
+                        frostArgb = null,
+                        noteArgb = null,
+                        outgoingBubbleArgb = null,
+                        incomingBubbleArgb = null,
+                    ),
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionHeader("Color presets")
+                CoreThemePresets.chunked(4).forEach { rowPresets ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        rowPresets.forEach { preset ->
+                            PresetSwatchCard(
+                                preset = preset,
+                                isDark = sem.isDark,
+                                selected = config.presetId == preset.id && !config.hasCustomOverrides(),
+                                onClick = { selectPreset(preset) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        repeat((4 - rowPresets.size).coerceAtLeast(0)) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+                SectionHeader("Catppuccin")
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    ThemePresets.take(4).forEach { preset ->
+                    CatppuccinThemePresets.forEach { preset ->
                         PresetSwatchCard(
                             preset = preset,
-                            isDark = sem.isDark,
+                            isDark = preset.id != "catppuccin_latte",
                             selected = config.presetId == preset.id && !config.hasCustomOverrides(),
-                            onClick = {
-                                onUpdate(
-                                    config.copy(
-                                        presetId = preset.id,
-                                        primaryArgb = null,
-                                        backgroundArgb = null,
-                                        surfaceAltArgb = null,
-                                        frostArgb = null,
-                                        noteArgb = null,
-                                        outgoingBubbleArgb = null,
-                                        incomingBubbleArgb = null,
-                                    ),
-                                )
-                            },
+                            onClick = { selectPreset(preset) },
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -523,6 +554,7 @@ private fun PresetSwatchCard(
     modifier: Modifier = Modifier,
 ) {
     val sem = SupportTheme.colors
+    val swatchBg = if (isDark) preset.darkBackground else preset.lightBackground
     val primary = if (isDark) preset.darkPrimary else preset.lightPrimary
     val frost = if (isDark) preset.darkFrost else preset.lightFrost
 
@@ -530,22 +562,36 @@ private fun PresetSwatchCard(
         shape = RoundedCornerShape(18.dp),
         color = if (selected) sem.selectedSurface else sem.surfaceAlt,
         modifier = modifier
-            .heightIn(min = 76.dp)
+            .heightIn(min = 78.dp)
+            .border(
+                width = if (selected) 1.5.dp else 0.dp,
+                color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                shape = RoundedCornerShape(18.dp),
+            )
             .clickable(role = Role.Button, onClick = onClick)
             .testTag("theme_preset_${preset.id}"),
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterVertically),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(modifier = Modifier.size(18.dp).clip(RoundedCornerShape(6.dp)).background(primary))
-                Box(modifier = Modifier.size(18.dp).clip(RoundedCornerShape(6.dp)).background(frost))
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(swatchBg)
+                    .border(0.75.dp, sem.divider, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(modifier = Modifier.size(14.dp).clip(RoundedCornerShape(5.dp)).background(primary))
+                Box(modifier = Modifier.size(14.dp).clip(RoundedCornerShape(5.dp)).background(frost))
             }
             Text(
                 preset.name,
-                style = MaterialTheme.typography.labelMedium.copy(
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.5.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 ),
                 color = MaterialTheme.colorScheme.onBackground,

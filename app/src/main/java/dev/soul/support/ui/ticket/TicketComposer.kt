@@ -6,20 +6,18 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,16 +29,18 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.SmartToy
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -50,11 +50,13 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -69,8 +71,10 @@ import dev.soul.support.core.model.StagedDraft
 import dev.soul.support.core.model.StagedImage
 import dev.soul.support.core.model.TicketDetail
 import dev.soul.support.core.model.TicketOwnership
+import dev.soul.support.ui.components.SettingsListRow
 import dev.soul.support.ui.components.StatusBadge
 import dev.soul.support.ui.components.Tone
+import dev.soul.support.ui.theme.ExpressiveDimens
 import dev.soul.support.ui.theme.SupportTheme
 import java.util.UUID
 
@@ -142,6 +146,9 @@ fun TicketComposer(
     }
     if (allowedAudiences.isEmpty()) return
 
+    var showAudienceMenu by remember { mutableStateOf(false) }
+    var showAttachMenu by remember { mutableStateOf(false) }
+
     val photoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(MAX_IMAGES),
     ) { uris: List<Uri> ->
@@ -182,10 +189,21 @@ fun TicketComposer(
         codePoints <= MAX_CODE_POINTS &&
         (draft.text.isNotBlank() || draft.stagedImages.any { it.uploadedId != null })
 
+    val sem = SupportTheme.colors
     val accentColor = when (audience) {
-        ComposerAudience.NOTE -> SupportTheme.colors.noteInk
-        ComposerAudience.WHISPER -> SupportTheme.colors.frostInk
+        ComposerAudience.NOTE -> sem.noteInk
+        ComposerAudience.WHISPER -> sem.frostInk
         ComposerAudience.REPLY -> MaterialTheme.colorScheme.primary
+    }
+    val pillBg = when (audience) {
+        ComposerAudience.NOTE -> sem.noteSurface
+        ComposerAudience.WHISPER -> sem.frostSurface
+        ComposerAudience.REPLY -> sem.selectedSurface
+    }
+    val audienceIcon = when (audience) {
+        ComposerAudience.REPLY -> Icons.AutoMirrored.Filled.Reply
+        ComposerAudience.NOTE -> Icons.Default.Lock
+        ComposerAudience.WHISPER -> Icons.Default.SmartToy
     }
 
     val playerLabel = detail.contact?.displayName ?: "player"
@@ -206,22 +224,24 @@ fun TicketComposer(
         if (slashTrigger != null) filterMacrosForSlash(macros, slashTrigger.second) else emptyList()
     }
 
+    val showManageTools = audience == ComposerAudience.REPLY && detail.access.manage
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.background)
-            .imePadding()
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .imePadding(),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         // Discord/Minecraft-style slash macro autocomplete popup above composer
         if (slashTrigger != null && macros.isNotEmpty()) {
             Surface(
-                color = SupportTheme.colors.surfaceAlt,
+                color = sem.surfaceAlt,
                 shadowElevation = 6.dp,
                 shape = RoundedCornerShape(22.dp),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(horizontal = 10.dp)
                     .testTag("slash_macro_popup"),
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -235,7 +255,7 @@ fun TicketComposer(
                         Icon(
                             Icons.Default.Bolt,
                             contentDescription = null,
-                            tint = SupportTheme.colors.frostInk,
+                            tint = sem.frostInk,
                             modifier = Modifier.size(15.dp),
                         )
                         Text(
@@ -247,15 +267,15 @@ fun TicketComposer(
                         Text(
                             text = "${slashSuggestions.size}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = SupportTheme.colors.mutedInk,
+                            color = sem.mutedInk,
                         )
                     }
-                    HorizontalDivider(color = SupportTheme.colors.divider)
+                    HorizontalDivider(color = sem.divider)
                     if (slashSuggestions.isEmpty()) {
                         Text(
                             text = "No macros match /${slashTrigger.second}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = SupportTheme.colors.mutedInk,
+                            color = sem.mutedInk,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         )
                     } else {
@@ -279,13 +299,13 @@ fun TicketComposer(
                                         modifier = Modifier
                                             .size(30.dp)
                                             .clip(CircleShape)
-                                            .background(SupportTheme.colors.frostSurface),
+                                            .background(sem.frostSurface),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Icon(
                                             Icons.Default.Bolt,
                                             contentDescription = null,
-                                            tint = SupportTheme.colors.frostInk,
+                                            tint = sem.frostInk,
                                             modifier = Modifier.size(16.dp),
                                         )
                                     }
@@ -300,7 +320,7 @@ fun TicketComposer(
                                         Text(
                                             text = macro.description?.takeIf { it.isNotBlank() } ?: macro.body.replace('\n', ' '),
                                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
-                                            color = SupportTheme.colors.mutedInk,
+                                            color = sem.mutedInk,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -311,7 +331,7 @@ fun TicketComposer(
                                         StatusBadge("+${macro.requestKinds.size} file", Tone.INFO, compact = true)
                                     }
                                 }
-                                HorizontalDivider(color = SupportTheme.colors.divider.copy(alpha = 0.5f))
+                                HorizontalDivider(color = sem.divider.copy(alpha = 0.5f))
                             }
                         }
                     }
@@ -324,10 +344,11 @@ fun TicketComposer(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(horizontal = 10.dp)
                     .clip(RoundedCornerShape(50))
                     .background(
-                        if (typingIndicatorIsAgent) SupportTheme.colors.frostSurface.copy(alpha = 0.6f)
-                        else SupportTheme.colors.selectedSurface.copy(alpha = 0.6f),
+                        if (typingIndicatorIsAgent) sem.frostSurface.copy(alpha = 0.65f)
+                        else sem.selectedSurface.copy(alpha = 0.65f),
                     )
                     .padding(horizontal = 12.dp, vertical = 5.dp)
                     .testTag("ticket_typing_indicator"),
@@ -337,82 +358,162 @@ fun TicketComposer(
                 CircularProgressIndicator(
                     modifier = Modifier.size(11.dp),
                     strokeWidth = 1.6.dp,
-                    color = if (typingIndicatorIsAgent) SupportTheme.colors.frostInk else MaterialTheme.colorScheme.primary,
+                    color = if (typingIndicatorIsAgent) sem.frostInk else MaterialTheme.colorScheme.primary,
                 )
                 Text(
                     text = typingIndicatorText,
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
-                    color = if (typingIndicatorIsAgent) SupportTheme.colors.frostInk else MaterialTheme.colorScheme.primary,
+                    color = if (typingIndicatorIsAgent) sem.frostInk else MaterialTheme.colorScheme.primary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
         }
 
-        // Floating expressive composer card matching wireframe Page 25
+        // Compact bottom dock composer matching Medium-Reply reference design
         Surface(
-            color = SupportTheme.colors.surfaceAlt,
-            shape = RoundedCornerShape(24.dp),
+            color = sem.surfaceAlt,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .navigationBarsPadding()
+                    .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                // Connected audience toggle: Reply | Note | Whisper
-                if (allowedAudiences.size > 1) {
-                    dev.soul.support.ui.theme.ExpressiveConnectedToggle(
-                        items = allowedAudiences,
-                        selectedItem = audience,
-                        label = { it.label },
-                        onSelect = onSelectAudience,
-                        testTagPrefix = "composer_tab_idx",
-                    )
-                }
-
-                // "Visible to <name>" + "Options ⌄"
+                // Row 1: Audience dropdown pill · Visible to <player> · More options (...)
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    Box {
+                        Row(
+                            modifier = Modifier
+                                .heightIn(min = 34.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(pillBg)
+                                .clickable(enabled = allowedAudiences.size > 1, role = Role.DropdownList) {
+                                    showAudienceMenu = true
+                                }
+                                .padding(
+                                    start = 11.dp,
+                                    end = if (allowedAudiences.size > 1) 7.dp else 12.dp,
+                                    top = 6.dp,
+                                    bottom = 6.dp,
+                                )
+                                .testTag("composer_audience_picker"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = audienceIcon,
+                                contentDescription = null,
+                                tint = accentColor,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = audience.label,
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = accentColor,
+                                maxLines = 1,
+                            )
+                            if (allowedAudiences.size > 1) {
+                                Icon(
+                                    imageVector = Icons.Default.ExpandMore,
+                                    contentDescription = "Switch reply mode",
+                                    tint = accentColor,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+
+                        DropdownMenu(
+                            expanded = showAudienceMenu,
+                            onDismissRequest = { showAudienceMenu = false },
+                            containerColor = sem.surfaceAlt,
+                            shape = RoundedCornerShape(18.dp),
+                        ) {
+                            allowedAudiences.forEachIndexed { idx, mode ->
+                                val modeIcon = when (mode) {
+                                    ComposerAudience.REPLY -> Icons.AutoMirrored.Filled.Reply
+                                    ComposerAudience.NOTE -> Icons.Default.Lock
+                                    ComposerAudience.WHISPER -> Icons.Default.SmartToy
+                                }
+                                val modeTint = when (mode) {
+                                    ComposerAudience.REPLY -> MaterialTheme.colorScheme.primary
+                                    ComposerAudience.NOTE -> sem.noteInk
+                                    ComposerAudience.WHISPER -> sem.frostInk
+                                }
+                                val modeSub = when (mode) {
+                                    ComposerAudience.REPLY -> "Visible to $playerLabel"
+                                    ComposerAudience.NOTE -> "Staff only"
+                                    ComposerAudience.WHISPER -> "Guide ${detail.personaName}"
+                                }
+                                DropdownMenuItem(
+                                    leadingIcon = {
+                                        Icon(modeIcon, contentDescription = null, tint = modeTint, modifier = Modifier.size(18.dp))
+                                    },
+                                    text = {
+                                        Column {
+                                            Text(
+                                                mode.label,
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    fontWeight = if (mode == audience) FontWeight.Bold else FontWeight.Medium,
+                                                ),
+                                                color = if (mode == audience) modeTint else MaterialTheme.colorScheme.onBackground,
+                                            )
+                                            Text(
+                                                modeSub,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = sem.mutedInk,
+                                            )
+                                        }
+                                    },
+                                    onClick = {
+                                        showAudienceMenu = false
+                                        onSelectAudience(mode)
+                                    },
+                                    modifier = Modifier.testTag("composer_tab_idx_$idx"),
+                                )
+                            }
+                        }
+                    }
+
                     Text(
                         text = if (codePoints > 0) "$audienceHint · $codePoints" else audienceHint,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
                         color = when {
-                            codePoints > MAX_CODE_POINTS -> SupportTheme.colors.dangerInk
-                            audience == ComposerAudience.NOTE -> SupportTheme.colors.noteInk
-                            audience == ComposerAudience.WHISPER -> SupportTheme.colors.frostInk
-                            else -> SupportTheme.colors.mutedInk
+                            codePoints > MAX_CODE_POINTS -> sem.dangerInk
+                            audience == ComposerAudience.NOTE -> sem.noteInk
+                            audience == ComposerAudience.WHISPER -> sem.frostInk
+                            else -> sem.mutedInk
                         },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    if (audience == ComposerAudience.REPLY && detail.access.manage) {
-                        Row(
+
+                    if (showManageTools) {
+                        IconButton(
+                            onClick = onOpenSendOptions,
                             modifier = Modifier
-                                .height(28.dp)
-                                .clip(RoundedCornerShape(50))
-                                .clickable(role = Role.Button, onClick = onOpenSendOptions)
-                                .testTag("composer_send_options_button")
-                                .padding(horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                .size(38.dp)
+                                .testTag("composer_send_options_button"),
                         ) {
                             Icon(
-                                Icons.Default.ExpandMore,
+                                imageVector = Icons.Default.MoreHoriz,
                                 contentDescription = "More send options",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                "Options",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.primary,
+                                tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.85f),
+                                modifier = Modifier.size(22.dp),
                             )
                         }
                     }
@@ -423,7 +524,6 @@ fun TicketComposer(
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.padding(horizontal = 4.dp),
                     ) {
                         draft.stagedImages.forEach { img ->
                             StatusBadge(
@@ -444,57 +544,151 @@ fun TicketComposer(
                     }
                 }
 
-                // Full-pill text input with trailing circular send button inside (wireframe Page 25)
+                // Row 2: [+] circle · [ Message…        ⚡ ] pill · [ ➤ ] rounded-square send button
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp, max = 124.dp)
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.72f))
-                        .padding(start = 16.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.Bottom,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        if (draft.text.isEmpty()) {
-                            Text(
-                                text = when (audience) {
-                                    ComposerAudience.REPLY -> if (detail.access.manage) "Reply to $playerLabel… / for macros" else "Reply to $playerLabel…"
-                                    ComposerAudience.NOTE -> "Add internal note…"
-                                    ComposerAudience.WHISPER -> "Guide ${detail.personaName}…"
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = SupportTheme.colors.mutedInk,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                    if (showManageTools) {
+                        Box {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.background.copy(alpha = 0.78f))
+                                    .clickable(role = Role.Button) { showAttachMenu = true }
+                                    .testTag("composer_attach_button"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = "Attach or request files",
+                                    tint = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+
+                            DropdownMenu(
+                                expanded = showAttachMenu,
+                                onDismissRequest = { showAttachMenu = false },
+                                containerColor = sem.surfaceAlt,
+                                shape = RoundedCornerShape(18.dp),
+                            ) {
+                                DropdownMenuItem(
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Image, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                    },
+                                    text = { Text("Attach image", fontWeight = FontWeight.Medium) },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        if (draft.stagedImages.size >= MAX_IMAGES) {
+                                            onError("Maximum $MAX_IMAGES images per message.")
+                                        } else {
+                                            photoPicker.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                            )
+                                        }
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = {
+                                        Icon(Icons.Default.NoteAdd, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                    },
+                                    text = { Text("Request files", fontWeight = FontWeight.Medium) },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        onOpenRequestFiles()
+                                    },
+                                    modifier = Modifier.testTag("composer_request_files_button"),
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Bolt, contentDescription = null, tint = sem.frostInk)
+                                    },
+                                    text = { Text("Insert macro", fontWeight = FontWeight.Medium) },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        onOpenMacros()
+                                    },
+                                )
+                            }
                         }
-                        BasicTextField(
-                            value = draft.text,
-                            onValueChange = onTextChange,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                color = MaterialTheme.colorScheme.onBackground,
-                                lineHeight = 20.sp,
-                            ),
-                            cursorBrush = SolidColor(accentColor),
-                            maxLines = 4,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("composer_text_input"),
-                        )
                     }
 
-                    val sendBg = if (canSend) accentColor else SupportTheme.colors.selectedSurface
-                    val sendFg = if (canSend) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 44.dp, max = 120.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.78f))
+                            .padding(
+                                start = 16.dp,
+                                end = if (showManageTools) 4.dp else 14.dp,
+                                top = 4.dp,
+                                bottom = 4.dp,
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(vertical = 7.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            if (draft.text.isEmpty()) {
+                                Text(
+                                    text = when (audience) {
+                                        ComposerAudience.REPLY -> "Message…"
+                                        ComposerAudience.NOTE -> "Add internal note…"
+                                        ComposerAudience.WHISPER -> "Guide ${detail.personaName}…"
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
+                                    color = sem.mutedInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            BasicTextField(
+                                value = draft.text,
+                                onValueChange = onTextChange,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = 15.sp,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    lineHeight = 20.sp,
+                                ),
+                                cursorBrush = SolidColor(accentColor),
+                                maxLines = 4,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("composer_text_input"),
+                            )
+                        }
+
+                        if (showManageTools) {
+                            IconButton(
+                                onClick = onOpenMacros,
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .testTag("composer_macro_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Bolt,
+                                    contentDescription = "Macros",
+                                    tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    val sendBg = if (canSend) accentColor else sem.selectedSurface
+                    val sendFg = if (canSend) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
                     Box(
                         modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
+                            .width(46.dp)
+                            .heightIn(min = 44.dp)
+                            .clip(RoundedCornerShape(16.dp))
                             .background(sendBg)
                             .clickable(enabled = canSend, role = Role.Button, onClick = onSend)
                             .testTag("composer_send_button"),
@@ -504,81 +698,16 @@ fun TicketComposer(
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = sendFg)
                         } else {
                             Icon(
-                                Icons.AutoMirrored.Filled.Send,
+                                imageVector = Icons.AutoMirrored.Filled.Send,
                                 contentDescription = if (audience == ComposerAudience.REPLY && detail.summary.ownership == TicketOwnership.UP_FOR_GRABS && detail.access.manage) "Claim and send" else audience.buttonLabel,
                                 tint = sendFg,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(19.dp),
                             )
                         }
                     }
                 }
-
-                // Balanced Image | Macro | Files row matching wireframe Page 25
-                if (audience == ComposerAudience.REPLY && detail.access.manage) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(34.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                    ) {
-                        CompactComposerTool(
-                            icon = Icons.Default.AttachFile,
-                            label = "Image",
-                            onClick = {
-                                if (draft.stagedImages.size >= MAX_IMAGES) {
-                                    onError("Maximum $MAX_IMAGES images per message.")
-                                } else {
-                                    photoPicker.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                                    )
-                                }
-                            },
-                            testTag = "composer_attach_button",
-                        )
-                        CompactComposerTool(
-                            icon = Icons.Default.Bolt,
-                            label = "Macro",
-                            onClick = onOpenMacros,
-                            testTag = "composer_macro_button",
-                        )
-                        CompactComposerTool(
-                            icon = Icons.Default.NoteAdd,
-                            label = "Files",
-                            onClick = onOpenRequestFiles,
-                            testTag = "composer_request_files_button",
-                        )
-                    }
-                }
             }
         }
-    }
-}
-
-@Composable
-private fun CompactComposerTool(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    onClick: () -> Unit,
-    testTag: String,
-) {
-    Row(
-        modifier = Modifier
-            .height(32.dp)
-            .clip(RoundedCornerShape(50))
-            .clickable(role = Role.Button, onClick = onClick)
-            .testTag(testTag)
-            .padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        Icon(icon, contentDescription = label, tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.85f), modifier = Modifier.size(16.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
-            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.85f),
-            maxLines = 1,
-        )
     }
 }
 
@@ -606,13 +735,13 @@ fun SendOptionsSheet(
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(dev.soul.support.ui.theme.ExpressiveDimens.GroupGap),
+            verticalArrangement = Arrangement.spacedBy(ExpressiveDimens.GroupGap),
         ) {
             Row(modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Send options", style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold), modifier = Modifier.weight(1f))
                 IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Close") }
             }
-            dev.soul.support.ui.components.SettingsListRow(
+            SettingsListRow(
                 title = "Send reply",
                 subtitle = "Visible to the player",
                 icon = Icons.AutoMirrored.Filled.Send,
@@ -622,7 +751,7 @@ fun SendOptionsSheet(
                 onClick = { onDismiss(); onSendPlain() },
             )
             if (canResolve) {
-                dev.soul.support.ui.components.SettingsListRow(
+                SettingsListRow(
                     title = "Send and resolve",
                     subtitle = "Choose an outcome before sending",
                     icon = Icons.Default.Lock,
@@ -633,7 +762,7 @@ fun SendOptionsSheet(
                 )
             }
             if (canTriage) {
-                dev.soul.support.ui.components.SettingsListRow(
+                SettingsListRow(
                     title = "Send as triage",
                     subtitle = "Do not take a new claim",
                     icon = Icons.AutoMirrored.Filled.Reply,
@@ -643,7 +772,7 @@ fun SendOptionsSheet(
                     onClick = { onDismiss(); onSendAsTriage() },
                 )
             }
-            dev.soul.support.ui.components.SettingsListRow(
+            SettingsListRow(
                 title = "Ask if fixed",
                 subtitle = "Includes the server fix prompt",
                 icon = Icons.Default.NoteAdd,
@@ -652,7 +781,7 @@ fun SendOptionsSheet(
                 groupCount = total,
                 onClick = { onDismiss(); onAskIfFixed() },
             )
-            dev.soul.support.ui.components.SettingsListRow(
+            SettingsListRow(
                 title = "Insert a macro",
                 subtitle = "Preview rendered text and side effects",
                 icon = Icons.Default.Bolt,

@@ -188,7 +188,58 @@ val ThemePresets: List<ThemePreset> = listOf(
         darkFrost = Color(0xFFBDC7D8),
         lightFrost = Color(0xFF475569),
     ),
+    ThemePreset(
+        id = "catppuccin_latte",
+        name = "Latte",
+        darkPrimary = Color(0xFF1E66F5),
+        lightPrimary = Color(0xFF1E66F5),
+        darkBackground = Color(0xFFEFF1F5),
+        lightBackground = Color(0xFFEFF1F5),
+        darkSurface = Color(0xFFDCE0E8),
+        lightSurface = Color(0xFFDCE0E8),
+        darkFrost = Color(0xFF8839EF),
+        lightFrost = Color(0xFF8839EF),
+    ),
+    ThemePreset(
+        id = "catppuccin_frappe",
+        name = "Frappé",
+        darkPrimary = Color(0xFF8CAAEE),
+        lightPrimary = Color(0xFF1E66F5),
+        darkBackground = Color(0xFF303446),
+        lightBackground = Color(0xFFEFF1F5),
+        darkSurface = Color(0xFF414559),
+        lightSurface = Color(0xFFCCD0DA),
+        darkFrost = Color(0xFFCA9EE6),
+        lightFrost = Color(0xFF8839EF),
+    ),
+    ThemePreset(
+        id = "catppuccin_macchiato",
+        name = "Macchiato",
+        darkPrimary = Color(0xFF8AADF4),
+        lightPrimary = Color(0xFF1E66F5),
+        darkBackground = Color(0xFF24273A),
+        lightBackground = Color(0xFFEFF1F5),
+        darkSurface = Color(0xFF363A4F),
+        lightSurface = Color(0xFFDCE0E8),
+        darkFrost = Color(0xFFC6A0F6),
+        lightFrost = Color(0xFF8839EF),
+    ),
+    ThemePreset(
+        id = "catppuccin_mocha",
+        name = "Mocha",
+        darkPrimary = Color(0xFFCBA6F7),
+        lightPrimary = Color(0xFF8839EF),
+        darkBackground = Color(0xFF1E1E2E),
+        lightBackground = Color(0xFFEFF1F5),
+        darkSurface = Color(0xFF313244),
+        lightSurface = Color(0xFFDCE0E8),
+        darkFrost = Color(0xFF89B4FA),
+        lightFrost = Color(0xFF1E66F5),
+    ),
 )
+
+val CoreThemePresets: List<ThemePreset> = ThemePresets.filterNot { it.id.startsWith("catppuccin_") }
+val CatppuccinThemePresets: List<ThemePreset> = ThemePresets.filter { it.id.startsWith("catppuccin_") }
 
 fun findThemePreset(id: String): ThemePreset =
     ThemePresets.firstOrNull { it.id == id } ?: ThemePresets.first()
