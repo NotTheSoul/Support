@@ -253,7 +253,7 @@ pub fn App.answered(mut a: App, id: u64, status: i64, cookie: str, after: str, b
     // Only our own backend can end the session.
     if status == 401 && !q.path.starts_with("http") && a.token.len() > 0 && a.state != OUT { a.leave("Your session ended. Sign in again."); return }
     let ok: bool = status >= 200 && status < 300
-    let v: J = if body.is_empty() { json_nil() } else if ok && q.kind == Q_DOC && (q.path.ends_with("/content") || q.path.starts_with(DECAPI)) { json_say(body) } else { parsed(body) }
+    let v: J = if body.is_empty() { json_nil() } else if ok && q.kind == Q_DOC && (q.path.ends_with("/content") || q.path.starts_with(LOG_TEXT) || q.path.starts_with(DECAPI)) { json_say(body) } else if ok && q.path.starts_with(FEED) { feed_of(body) } else { parsed(body) }
     match q.kind {
         Q_DOC => a.arrived(q.path, id, status, ok, after, move v),
         Q_PIC => a.uploaded(q.ask.key, status, ok, v),
@@ -276,8 +276,8 @@ fn App.arrived(mut a: App, path: str, id: u64, status: i64, ok: bool, after: str
     let i: u64 = match a.d.find(path) { .Some(i) => i, .None => return }
     if a.d.docs[i].busy != id { return }
     a.d.docs[i].busy = 0
-    // Piped calls a channel that isn't there a fault of its own.
-    let status: i64 = if status == 500 && path.starts_with(PIPED) && v.s("message").starts_with("Not found") { 404 } else { status }
+    // Piped calls a channel or a list that isn't there a fault of its own. YouTube's feeds do the opposite on bad days.
+    let status: i64 = if status == 500 && path.starts_with(PIPED) && (v.s("message").starts_with("Not found") || v.s("error").contains("playlist does not exist")) { 404 } else if status == 404 && path.starts_with(FEED) { 503 } else { status }
     a.d.docs[i].status = status
     if ok {
         a.d.docs[i].v = move v
@@ -290,7 +290,7 @@ fn App.arrived(mut a: App, path: str, id: u64, status: i64, ok: bool, after: str
         else if path.starts_with("/tickets/") { a.settle(path) }
         return
     }
-    a.d.docs[i].bad = why(status, v)
+    a.d.docs[i].bad = if spark_at(path) && status == 404 { "Spark doesn't have this profile." } else if spark_at(path) && status > 0 { "Spark isn't answering properly. Try again in a minute." } else if path.starts_with(LOG_TEXT) && status == 404 { "mclo.gs doesn't have this log." } else if path.starts_with(LOG_TEXT) && status > 0 { "mclo.gs isn't answering properly. Try again in a minute." } else { why(status, v) }
     a.d.docs[i].tries += 1
     let n: u64 = a.d.docs[i].tries
     // The line, the server and its limits get better by themselves. A refusal doesn't.

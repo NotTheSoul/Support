@@ -156,7 +156,7 @@ fn ids(all: J, path: str, name: str) -> Vec<str> {
     move out
 }
 
-const PAGES: [str; 35] = ["home", "tickets", "feed", "more", "live", "ticket", "details", "file", "status", "notify", "theme", "clients", "incidents", "incident", "incident edit", "crashes", "crash", "issues", "issue", "builds", "reviews", "settings", "set agent", "set limits", "set health", "set projects", "set knowledge", "set notes", "set server", "set history", "macros", "macro", "rules", "rule", "stats"]
+const PAGES: [str; 36] = ["home", "tickets", "feed", "more", "live", "ticket", "details", "file", "spark", "status", "notify", "theme", "clients", "incidents", "incident", "incident edit", "crashes", "crash", "issues", "issue", "builds", "reviews", "settings", "set agent", "set limits", "set health", "set projects", "set knowledge", "set notes", "set server", "set history", "macros", "macro", "rules", "rule", "stats"]
 const SHEETS: [str; 48] = ["find", "quick", "actions", "owner", "hand back", "resolve", "snooze", "escalate", "send", "macros", "message", "edit", "delete", "flag", "unsent", "link", "fields", "requests", "issue", "incident", "release watch", "split", "merge", "privacy", "block", "export", "erase", "attach", "share file", "sign out", "colour", "disconnect", "candidate", "incident fix", "incident close", "crash issue", "needs you", "issue drop", "build", "review", "frost mode", "limit", "project", "article", "macro drop", "rule drop", "stop frost", "rule macro"]
 
 fn some_id(mut r: Mock, name: str) -> str {
@@ -322,6 +322,75 @@ test "asking other sites for a count" {
         assert channel.open == "https://www.youtube.com/@jawed"
         assert channel.picture == "https://proxy.piped.private.coffee/x"
         assert t_outside(mut a, tube, 200, "{\"subscriberCount\":-1}").main == "Subscribers are hidden"
+        let log: str = lookups_of("https://mclo.gs/abcdefg")[0].clone()
+        assert place_of(a.d, log).main == "Looking it up"
+        assert t_outside(mut a, log, 500, "").main == "Can't be looked up right now"
+        let bad: Place = t_outside(mut a, log, 200, "{\"success\":true,\"name\":\"Fabric\",\"type\":\"Server Log\",\"version\":\"1.21.11\",\"analysis\":{\"problems\":[{\"message\":\"a\"},{\"message\":\"b\"}],\"information\":[{\"label\":\"Minecraft version\",\"value\":\"1.21.11\"},{\"label\":\"Java version\",\"value\":\"25\"}]}}")
+        assert bad.kind == "Log on mclo.gs"
+        assert bad.name == "Fabric 1.21.11"
+        assert bad.main == "2 problems"
+        assert bad.more == "Java 25"
+        assert bad.open == "https://mclo.gs/abcdefg"
+        let odd: Place = t_outside(mut a, log, 200, "{\"success\":true,\"name\":null,\"type\":\"Crash Report\",\"analysis\":{\"problems\":[],\"information\":[]}}")
+        assert odd.kind == "Crash report on mclo.gs"
+        assert odd.name == "mclo.gs/abcdefg"
+        assert odd.main == "No known problems"
+        assert t_outside(mut a, lookups_of("mclo.gs/zzzzzzz")[0], 404, "{\"success\":false,\"error\":\"Log not found.\"}").main == "No such log"
+        let prof: str = lookups_of("https://spark.lucko.me/AbCdEfGhIj")[0].clone()
+        assert place_of(a.d, prof).main == "Looking it up"
+        assert t_outside(mut a, prof, 500, "").main == "Can't be looked up right now"
+        let fast: Place = t_outside(mut a, prof, 200, "{\"type\":\"sampler\",\"loader\":\"Fabric\",\"game\":\"26.4.1\",\"tps\":\"19.52\",\"secs\":\"64\"}")
+        assert fast.kind == "Spark profile"
+        assert fast.name == "Fabric 26.4.1"
+        assert fast.main == "19.5 TPS"
+        assert fast.more == "64 s long"
+        let gone: str = lookups_of("spark.lucko.me/zzzzzzzzzz")[0].clone()
+        let busy: Place = t_outside(mut a, gone, 429, "Too many requests")
+        assert !busy.gone
+        assert busy.main == "Can't be looked up right now"
+        assert t_outside(mut a, gone, 404, "Invalid path").main == "No such profile"
+        assert a.d.bad(gone) == "Spark doesn't have this profile."
+        // The log itself is text, read where a file of the ticket would be.
+        let whole: str = file_path("mclo.gs:abcdefg")
+        assert whole == "https://api.mclo.gs/1/raw/abcdefg"
+        let _ = t_outside(mut a, whole, 200, "{ not JSON }\n[main/ERROR] no")
+        assert a.d.doc(whole).text == "{ not JSON }\n[main/ERROR] no"
+        let lost: str = file_path("mclo.gs:zzzzzzz")
+        let _ = t_outside(mut a, lost, 404, "{\"success\":false,\"error\":\"Log not found.\"}")
+        assert a.d.bad(lost) == "mclo.gs doesn't have this log."
+        let _ = t_outside(mut a, lost, 500, "")
+        assert a.d.bad(lost).starts_with("mclo.gs isn't answering")
+        // The last full video of the channel. The feed only adds its date, whatever else it has.
+        let who: str = "UC4QobU6STFB0P71PMvOGN5A"
+        let _ = t_outside(mut a, tube, 200, "{\"id\":\"$who\",\"subscriberCount\":5}")
+        assert latest_of(a.d, tube, 0.0).title == ""
+        let _ = t_outside(mut a, "$FEED$who", 404, "<html>")
+        assert a.d.docs[match a.d.find("$FEED$who") { .Some(i) => i, .None => 0 }].stale
+        let _ = t_outside(mut a, "https://api.piped.private.coffee/playlists/UULF4QobU6STFB0P71PMvOGN5A", 200, "{\"thumbnailUrl\":\"https://proxy.piped.private.coffee/vi/jNQXAC9IVRw/hqdefault.jpg?host=i.ytimg.com\"}")
+        let film: str = lookups_of("youtu.be/jNQXAC9IVRw")[0].clone()
+        assert place_of(a.d, film).main == "Looking it up"
+        let _ = t_outside(mut a, film, 200, "{\"title\":\"Me at the zoo\",\"author_name\":\"jawed\"}")
+        assert latest_of(a.d, tube, 0.0).title == "Me at the zoo"
+        assert latest_of(a.d, tube, 0.0).about == ""
+        let views: str = "https://returnyoutubedislikeapi.com/votes?videoId=jNQXAC9IVRw"
+        let _ = t_outside(mut a, views, 200, "{\"viewCount\":0}")
+        assert place_of(a.d, film).main == "Views unknown"
+        let _ = t_outside(mut a, views, 200, "{\"viewCount\":38362}")
+        assert latest_of(a.d, tube, 0.0).about == "38K views"
+        let video: Place = place_of(a.d, film)
+        assert video.name == "Me at the zoo"
+        assert video.main == "38,362 views"
+        assert video.more == "jawed"
+        assert video.open == "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+        assert t_outside(mut a, lookups_of("youtu.be/zzzzzzzzzzz")[0], 400, "Bad Request").main == "No such video"
+        let _ = t_outside(mut a, "$FEED$who", 200, "<entry><yt:videoId>dQw4w9WgXcQ</yt:videoId><link rel=\"alternate\" href=\"https://www.youtube.com/shorts/dQw4w9WgXcQ\"/><published>2026-12-29T17:00:00+00:00</published><media:statistics views=\"9\"/></entry>")
+        assert latest_of(a.d, tube, 0.0).id == "jNQXAC9IVRw"
+        assert latest_of(a.d, tube, 0.0).about == "38K views"
+        let _ = t_outside(mut a, "$FEED$who", 200, "<entry><yt:videoId>dQw4w9WgXcQ</yt:videoId><published>2026-12-29T17:00:00+00:00</published></entry><entry><yt:videoId>jNQXAC9IVRw</yt:videoId><published>2026-12-26T17:00:00+00:00</published><media:statistics views=\"1200\"/></entry>")
+        assert latest_of(a.d, tube, iso("2026-12-30T18:00:00Z")).about == "1,200 views · 4 d ago"
+        // A channel with nothing but Shorts has no such list.
+        let _ = t_outside(mut a, "https://api.piped.private.coffee/playlists/UULF4QobU6STFB0P71PMvOGN5A", 500, "{\"error\":\"x: Got error: The playlist does not exist.\"}")
+        assert !a.d.docs[match a.d.find("https://api.piped.private.coffee/playlists/UULF4QobU6STFB0P71PMvOGN5A") { .Some(i) => i, .None => 0 }].stale
         let lost: str = lookups_of("youtube.com/@nope")[0].clone()
         assert t_outside(mut a, lost, 500, "{\"message\":\"Not found\"}").gone
         let down: str = lookups_of("youtube.com/@down")[0].clone()

@@ -128,6 +128,9 @@ def fill():
             msg(t, "contact", "I saw it on https://www.twitch.tv/twitch and I use https://modrinth.com/mod/sodium", 12, t["contact_name"])
             msg(t, "contact", "This video channel shows it: https://www.youtube.com/@Polyfrost and not youtube.com/@zzznotreal98765zz", 11, t["contact_name"])
             msg(t, "contact", "It happens on play.cubecraft.net but not on example.com", 10, t["contact_name"])
+            msg(t, "contact", "You can see it in https://youtu.be/FBwBG5FZu4U", 9, t["contact_name"])
+            msg(t, "contact", "My log is https://mclo.gs/WnMMikq", 8, t["contact_name"])
+            msg(t, "contact", "And a profile: https://spark.lucko.me/AbCdEfGhIj", 7, t["contact_name"])
     for i in range(8, 13):
         t = make(i, "agent", age=[6, 30, 55, 200, 3][i - 8])
         msg(t, "agent", "Thanks for reaching out! Let me check that for you.\n\n- First, close the game\n- Then start it again from OneClient", 5, "Frost")
