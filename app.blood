@@ -253,7 +253,7 @@ pub fn App.answered(mut a: App, id: u64, status: i64, cookie: str, after: str, b
     // Only our own backend can end the session.
     if status == 401 && !q.path.starts_with("http") && a.token.len() > 0 && a.state != OUT { a.leave("Your session ended. Sign in again."); return }
     let ok: bool = status >= 200 && status < 300
-    let v: J = if body.is_empty() { json_nil() } else if ok && q.kind == Q_DOC && q.path.ends_with("/content") { json_say(body) } else { parsed(body) }
+    let v: J = if body.is_empty() { json_nil() } else if ok && q.kind == Q_DOC && (q.path.ends_with("/content") || q.path.starts_with(DECAPI)) { json_say(body) } else { parsed(body) }
     match q.kind {
         Q_DOC => a.arrived(q.path, id, status, ok, after, move v),
         Q_PIC => a.uploaded(q.ask.key, status, ok, v),
@@ -276,6 +276,8 @@ fn App.arrived(mut a: App, path: str, id: u64, status: i64, ok: bool, after: str
     let i: u64 = match a.d.find(path) { .Some(i) => i, .None => return }
     if a.d.docs[i].busy != id { return }
     a.d.docs[i].busy = 0
+    // Piped calls a channel that isn't there a fault of its own.
+    let status: i64 = if status == 500 && path.starts_with(PIPED) && v.s("message").starts_with("Not found") { 404 } else { status }
     a.d.docs[i].status = status
     if ok {
         a.d.docs[i].v = move v
@@ -294,6 +296,8 @@ fn App.arrived(mut a: App, path: str, id: u64, status: i64, ok: bool, after: str
     // The line, the server and its limits get better by themselves. A refusal doesn't.
     if status == 0 || status >= 500 || status == 429 {
         let wait: f64 = if status == 429 { std.num.max(number(after), 5.0) } else { std.num.min(30.0, 1.5 * (1 << std.num.min(n, 5)).to_f64()) }
+        // Other sites do us a favour, so they aren't pressed.
+        if path.starts_with("http") { wait = std.num.max(wait, 120.0) }
         a.d.docs[i].next = a.ui.t + wait
         a.d.docs[i].stale = true
     }

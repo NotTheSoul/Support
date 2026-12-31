@@ -122,6 +122,12 @@ def fill():
         event(t, "category", 64, 5, **{"from": "other", "to": t["category"]})
         event(t, "priority", 64, 5, **{"from": 0, "to": 1})
         msg(t, "contact", "1.21.4 with Fabric. Here is a link https://example.org/logs/abc and it says `NullPointerException`", 15, t["contact_name"])
+        if i == 5:
+            msg(t, "contact", "My friends have it too, we're all in https://discord.gg/minecraft", 14, t["contact_name"])
+            msg(t, "contact", "The old server was discord.gg/zzzznotreal123", 13, t["contact_name"])
+            msg(t, "contact", "I saw it on https://www.twitch.tv/twitch and I use https://modrinth.com/mod/sodium", 12, t["contact_name"])
+            msg(t, "contact", "This video channel shows it: https://www.youtube.com/@Polyfrost and not youtube.com/@zzznotreal98765zz", 11, t["contact_name"])
+            msg(t, "contact", "It happens on play.cubecraft.net but not on example.com", 10, t["contact_name"])
     for i in range(8, 13):
         t = make(i, "agent", age=[6, 30, 55, 200, 3][i - 8])
         msg(t, "agent", "Thanks for reaching out! Let me check that for you.\n\n- First, close the game\n- Then start it again from OneClient", 5, "Frost")
