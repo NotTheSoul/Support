@@ -144,7 +144,9 @@ priv fn do_http(h: Host, env: u64, l: Letter) needs { All, std.Unsafe } {
         if bad.is_empty() && status > 0 {
             cookie = session_cookie(env, c)
             after = j_str(env, j_get(env, c, c"getHeaderField", c"(Ljava/lang/String;)Ljava/lang/String;", [j_text(env, "Retry-After")]))
-            body = std.text.from_utf8_lossy(drink(env, answer_stream(env, c, status), 48_000_000))
+            let raw: Vec<u8> = drink(env, answer_stream(env, c, status), 48_000_000)
+            // Spark's profiles are big and aren't text. Here nothing waits while they're read.
+            body = if status == 200 && spark_at(parts[1]) && !j_waits(env) { spark_of(raw, j_str(env, j_get(env, c, c"getContentType", c"()Ljava/lang/String;", [0]))).write() } else { std.text.from_utf8_lossy(raw) }
             bad = j_trouble(env)
             if !bad.is_empty() { status = 0 }
         } else { status = 0 }

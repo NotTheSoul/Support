@@ -1,7 +1,9 @@
 /// Links in messages that have a number worth knowing: the members of a Discord server, the followers of
 /// a Twitch channel, the subscribers of a YouTube channel, the downloads of a Modrinth project. Discord and
 /// Modrinth tell anyone who asks, without an account. Twitch and YouTube don't, so others are asked instead:
-/// decapi.me, and a Piped server that private.coffee runs. Addresses of Minecraft servers count too:
+/// decapi.me, and a Piped server that private.coffee runs. YouTube itself tells what a video is called and,
+/// on good days, when it came out. returnyoutubedislikeapi.com counts views. mclo.gs tells about logs, and spark's
+/// storage about profiles (`spark.blood`). Addresses of Minecraft servers count too:
 /// mcstatus.io knocks on those and tells how many are playing, and mcsrvstat.us does when that fails.
 namespace support
 
@@ -23,6 +25,21 @@ pub const DECAPI: str = "https://decapi.me/"
 const TWITCH_ASK: str = "https://decapi.me/twitch/followcount/"
 const TWITCH_FACE: str = "https://decapi.me/twitch/avatar/"
 pub const PIPED: str = "https://api.piped.private.coffee/"
+/// What stands before the eleven letters of a video. `watch?` has them further on.
+const VIDEO_AT: [str; 4] = ["youtu.be/", "youtube.com/shorts/", "youtube.com/live/", "youtube.com/embed/"]
+const VIDEO_ASK: str = "https://www.youtube.com/oembed?format=json&url=https://www.youtube.com/watch?v="
+const VIEWS_ASK: str = "https://returnyoutubedislikeapi.com/votes?videoId="
+/// A channel's newest uploads, as XML. Fails for hours at a time, and mixes Shorts in, so it only says when
+/// the video that `UPLOADS` has came out.
+pub const FEED: str = "https://www.youtube.com/feeds/videos.xml?channel_id="
+/// The list YouTube keeps of a channel's videos without its Shorts (UUSH) and streams (UULV). UU has them all.
+const UPLOADS: str = "https://api.piped.private.coffee/playlists/UULF"
+/// What mclo.gs makes of a log someone put there.
+const LOG_ASK: str = "https://api.mclo.gs/1/insights/"
+/// The log itself, as plain text.
+pub const LOG_TEXT: str = "https://api.mclo.gs/1/raw/"
+/// Stands before the letters of such a log where a file of the ticket would have its id.
+pub const LOG_FILE: str = "mclo.gs:"
 const MODRINTH_ASK: str = "https://api.modrinth.com/v2/project/"
 const SERVER_ASK: str = "https://api.mcstatus.io/v2/status/java/"
 /// Either one now and then takes a server that's up for one that's down. Hypixel turns both away at times.
@@ -69,6 +86,9 @@ priv fn name_at(s: str, from: u64, more: str) -> str {
     s[from..end].clone()
 }
 
+/// The video whose letters start at `from`. Empty when they aren't those of one.
+priv fn video_at(s: str, from: u64) -> str { let n: str = name_at(s, from, "-_"); if n.len() == 11 { n } else { "" } }
+
 /// Where to ask about the link that starts at `i`. Empty when there's none, or nothing to ask.
 priv fn lookup_at(s: str, i: u64) -> str {
     for w in DISCORD_AT {
@@ -89,6 +109,26 @@ priv fn lookup_at(s: str, i: u64) -> str {
             return if n.is_empty() || n.len() > 64 { "" } else { "$PIPED${YOUTUBE_IN[k]}$n" }
         }
     }
+    for w in VIDEO_AT {
+        if stands(s, i, w) { let n: str = video_at(s, i + w.len()); return if n.is_empty() { "" } else { "$VIDEO_ASK$n" } }
+    }
+    if stands(s, i, "youtube.com/watch?") {
+        let k: u64 = i + 17
+        while k + 3 < s.len() && s.byte(k) > 32 && s.byte(k) != 41 && s.byte(k) != 62 {
+            if (s.byte(k) == 63 || s.byte(k) == 38) && stands(s, k + 1, "v=") { let n: str = video_at(s, k + 3); return if n.is_empty() { "" } else { "$VIDEO_ASK$n" } }
+            k += 1
+        }
+        return ""
+    }
+    if stands(s, i, "mclo.gs/") {
+        let n: str = name_at(s, i + 8, "")
+        return if n.len() < 5 || n.len() > 16 || n == "privacy" || n == "imprint" { "" } else { "$LOG_ASK$n" }
+    }
+    if stands(s, i, "spark.lucko.me/") {
+        // Its other pages have shorter names.
+        let n: str = name_at(s, i + 15, "")
+        return if n.len() == 10 { spark_ask(n) } else { "" }
+    }
     if stands(s, i, "twitch.tv/") {
         let n: str = name_at(s, i + 10, "_").lower()
         if n.len() < 3 || n.len() > 25 { return "" }
@@ -104,7 +144,7 @@ pub fn lookups_of(s: str) -> Vec<str> {
     let i: u64 = 0
     while i < s.len() && out.len() < MOST_COUNTS {
         let c: u8 = low(s.byte(i))
-        if (c == 100 || c == 109 || c == 116 || c == 121) && site_starts(s, i) {
+        if (c == 100 || c == 109 || c == 115 || c == 116 || c == 121) && site_starts(s, i) {
             let p: str = lookup_at(s, i)
             let known: bool = p.is_empty()
             for x in out { if x == p { known = true } }
@@ -168,6 +208,78 @@ priv fn counted_at(d: Data, p: str) -> str {
 /// Whether there was an answer, or a failure to get one.
 priv fn tried(d: Data, p: str) -> bool { if d.find(p) is .Some(i) { d.docs[i].at > 0.0 || d.docs[i].tries > 0 } else { false } }
 
+/// What stands between `a` and the next `b`. Empty when they aren't there.
+priv fn between(s: str, a: str, b: str) -> str {
+    let i: u64 = try { s.find(a)? } catch { _ => return "" }
+    let rest: str = s[i + a.len()..].clone()
+    let n: u64 = try { rest.find(b)? } catch { _ => return "" }
+    rest[0..n].clone()
+}
+
+/// When the videos of a channel's feed came out and how often they were watched, by their letters.
+pub fn feed_of(xml: str) -> J {
+    let o: J = json_obj()
+    for e in xml.split("<entry>") {
+        let id: str = between(e, "<yt:videoId>", "</yt:videoId>")
+        if id.is_empty() || video_at(id, 0) != id { continue }
+        let v: J = json_obj()
+        v.set("at", json_say(between(e, "<published>", "</published>")))
+        v.set("views", json_say(between(e, "<media:statistics views=\"", "\"")))
+        o.set(id, move v)
+    }
+    move o
+}
+
+/// The newest video of a channel.
+pub struct Latest {
+    id: str
+    title: str
+    /// How often it was watched and when it came out. Empty when nobody told.
+    about: str
+}
+
+priv fn views_of(d: Data, id: str) -> str {
+    let n: i64 = d.doc("$VIEWS_ASK$id").n("viewCount")
+    // Videos nobody asked about before have 0, whatever is true.
+    if n <= 0 { "" } else if n == 1 { "1 view" } else { "${short(n)} views" }
+}
+
+/// Where the feed of the channel that `p` asks about is. Empty while that isn't known.
+priv fn feed_at(d: Data, p: str) -> str { let c: str = d.doc(p).o("id"); if c.len() == 24 && c.starts_with("UC") && name_at(c, 0, "-_") == c { "$FEED$c" } else { "" } }
+/// The newest video that isn't a Short or a stream. Only the picture of the list tells which one it is.
+priv fn newest_at(d: Data, feed: str) -> str { let id: str = between(d.doc("$UPLOADS${feed[FEED.len() + 2..]}").o("thumbnailUrl"), "/vi/", "/"); if video_at(id, 0) == id { id } else { "" } }
+
+/// The last full video of a YouTube channel. Without a title when that isn't known.
+pub fn latest_of(d: Data, p: str, now: f64) -> Latest {
+    let o: Latest = Latest { id: "", title: "", about: "" }
+    let feed: str = feed_at(d, p)
+    if feed.is_empty() { return move o }
+    o.id = newest_at(d, feed)
+    if o.id.is_empty() { return move o }
+    o.title = d.doc("$VIDEO_ASK${o.id}").o("title")
+    o.about = views_of(d, o.id)
+    let all: view J = d.doc(feed)
+    if !all.has(o.id) { return move o }
+    let v: view J = all.sub(o.id)
+    let n: i64 = v.n("views")
+    if n > 0 { o.about = if n == 1 { "1 view" } else { "${short(n)} views" } }
+    let at: f64 = iso(v.o("at"))
+    if at > 0.0 { if !o.about.is_empty() { o.about.push(" · ") }; o.about.push(ago(at, now)) }
+    move o
+}
+
+/// Asks for what `latest_of` needs.
+priv fn Ui.need_latest(mut u: Ui, d: Data, p: str) {
+    let feed: str = feed_at(d, p)
+    if feed.is_empty() { return }
+    u.need("$UPLOADS${feed[FEED.len() + 2..]}", 1800.0)
+    let id: str = newest_at(d, feed)
+    if id.is_empty() { return }
+    u.need("$VIDEO_ASK$id", 86400.0)
+    u.need("$VIEWS_ASK$id", 1800.0)
+    u.need(feed, 1800.0)
+}
+
 /// What a card says about the place a link goes to.
 pub struct Place {
     /// The site, and what it is there.
@@ -182,13 +294,15 @@ pub struct Place {
     live: bool
     gone: bool
     picture: str
+    /// Whether the picture is a video's, wider than high.
+    wide: bool
     open: str
     icon: u32
     tint: u32
 }
 
 pub fn place_of(d: Data, p: str) -> Place {
-    let o: Place = Place { kind: "", name: "", main: "", brief: "", more: "", live: false, gone: false, picture: "", open: "", icon: I_LINK, tint: 0x808080FF }
+    let o: Place = Place { kind: "", name: "", main: "", brief: "", more: "", live: false, gone: false, picture: "", wide: false, open: "", icon: I_LINK, tint: 0x808080FF }
     let status: i64 = 0
     let waits: bool = true
     if d.find(p) is .Some(i) { status = d.docs[i].status; waits = d.docs[i].at == 0.0 && d.docs[i].tries == 0 }
@@ -247,6 +361,54 @@ pub fn place_of(d: Data, p: str) -> Place {
         if v.s("icon_url").starts_with("https://cdn.modrinth.com/") { o.picture = v.o("icon_url") }
         return move o
     }
+    if p.starts_with(LOG_ASK) {
+        let id: str = p[LOG_ASK.len()..].clone()
+        // It takes many a client's log for a server's, so that isn't said.
+        o.kind = if v.s("type").contains("Crash") { "Crash report on mclo.gs" } else { "Log on mclo.gs" }
+        o.name = "mclo.gs/$id"
+        o.open = "https://mclo.gs/$id"
+        o.icon = I_FILE_TEXT
+        o.tint = 0x5CB85CFF
+        if o.gone { o.main = "No such log"; return move o }
+        if !v.b("success") { if !waits { o.main = "Can't be looked up right now" }; return move o }
+        if !v.s("name").is_empty() { o.name = "${v.s("name")} ${v.s("version")}".trim() }
+        let n: u64 = v.l("analysis.problems").len()
+        // Only what mclo.gs knows to look for.
+        o.main = if n == 0 { "No known problems" } else { many_of("$n", "problem") }
+        for x in v.l("analysis.information") { if x.s("label") == "Java version" { o.more = "Java ${x.s("value")}" } }
+        return move o
+    }
+    if spark_at(p) {
+        let id: str = spark_id(p)
+        o.kind = spark_kind(v)
+        o.name = "spark.lucko.me/$id"
+        o.open = "https://spark.lucko.me/$id"
+        o.icon = I_FLAME
+        o.tint = 0xF2A93BFF
+        if o.gone { o.main = "No such profile"; return move o }
+        if v.keys.is_empty() { if !waits { o.main = "Can't be looked up right now" }; return move o }
+        if !spark_game(v).is_empty() { o.name = spark_game(v) }
+        o.main = spark_tps(v)
+        o.more = spark_long(v)
+        if o.main.is_empty() { o.main = std.mem.replace(mut o.more, "") }
+        if o.main.is_empty() { o.main = "No numbers in it" }
+        return move o
+    }
+    if p.starts_with(VIDEO_ASK) {
+        let id: str = p[VIDEO_ASK.len()..].clone()
+        o.kind = "YouTube video"
+        o.name = "youtu.be/$id"
+        o.open = "https://www.youtube.com/watch?v=$id"
+        o.icon = I_PLAY
+        o.tint = 0xFF0033FF
+        o.gone = status == 404 || status == 400
+        if o.gone { o.main = "No such video"; return move o }
+        if v.has("title") { o.name = v.o("title"); o.more = v.o("author_name"); o.wide = true; o.picture = "https://i.ytimg.com/vi/$id/mqdefault.jpg" }
+        let n: i64 = d.doc("$VIEWS_ASK$id").n("viewCount")
+        if n > 0 { o.main = many_of("$n", "view") } else if !waits { o.main = if tried(d, "$VIEWS_ASK$id") { "Views unknown" } else { "Looking it up" } }
+        o.brief = if n > 0 { views_of(d, id) } else { o.main.clone() }
+        return move o
+    }
     if p.starts_with(PIPED) {
         let from: str = p[PIPED.len()..].clone()
         let at: str = if from.starts_with("@/") { "@${from[2..]}" } else { from.clone() }
@@ -290,8 +452,8 @@ priv fn rounded(n: i64) -> str {
     s
 }
 
-/// A card about the place a link in message `n` goes to. It's as high while the answer is on its way.
-pub fn Ui.place_card(mut u: Ui, d: Data, p: str, n: i64, ours: bool, shift: f32) needs { Canvas } {
+/// A card about the place a link in message `n` of ticket `t` goes to. It's as high while the answer is on its way.
+pub fn Ui.place_card(mut u: Ui, d: Data, t: str, p: str, n: i64, ours: bool, shift: f32) needs { Canvas } {
     let l: Look = u.look
     let k: f32 = l.font
     let y: f32 = u.y
@@ -304,15 +466,22 @@ pub fn Ui.place_card(mut u: Ui, d: Data, p: str, n: i64, ours: bool, shift: f32)
         if counted_at(d, p).is_empty() { return }
     }
     let w: f32 = std.num.min(u.wide - shift, 330.0)
-    let h: f32 = 22.0 + 54.0 * k
+    let top: f32 = 22.0 + 54.0 * k
+    let last: Latest = if p.starts_with(PIPED) { latest_of(d, p, u.now) } else { Latest { id: "", title: "", about: "" } }
+    let row: f32 = if last.title.is_empty() { 0.0 } else { 14.0 + 34.0 * k }
+    let h: f32 = top + row
     u.y += h + 9.0
     if !u.sees(y, h) { return }
-    if !p.starts_with(SERVER_ASK) { u.need(p, 1800.0) }
+    if !p.starts_with(SERVER_ASK) { u.need(p, if p.starts_with(LOG_ASK) || spark_at(p) { 86400.0 } else { 1800.0 }) }
+    if p.starts_with(PIPED) { u.need_latest(d, p) }
+    if p.starts_with(VIDEO_ASK) { u.need("$VIEWS_ASK${p[VIDEO_ASK.len()..]}", 1800.0) }
     let o: Place = place_of(d, p)
     if p.starts_with(TWITCH_ASK) && d.has(p) && number_only(d.doc(p).text) { u.need("$TWITCH_FACE${o.name}", 86400.0) }
     let x: f32 = if ours { u.x + u.wide - w } else { u.x + shift }
     let me: u64 = key_s("place", "$n $p")
-    if u.tap(me, x, y, w, h) && !o.gone { u.acts.push(.Open(o.open.clone())) }
+    let log: bool = p.starts_with(LOG_ASK)
+    let spark: bool = spark_at(p)
+    if u.tap(me, x, y, w, top) && !o.gone { if log { u.go("file", "$t/$LOG_FILE${p[LOG_ASK.len()..]}") } else if spark { u.go("spark", spark_id(p)) } else { u.acts.push(.Open(o.open.clone())) } }
     // The site's colour shows along the left edge.
     let tint: u32 = if o.gone { l.dim } else { o.tint }
     Canvas.clip(x, y, 18.0, h)
@@ -322,18 +491,20 @@ pub fn Ui.place_card(mut u: Ui, d: Data, p: str, n: i64, ours: bool, shift: f32)
     let g: f32 = u.glow(me)
     if g > 0.01 { Canvas.corners(x + 4.0, y, w - 4.0, h, 15.0, 18.0, 18.0, 15.0, faint(l.ink, 0.08 * g)) }
     let px: f32 = x + 16.0
-    let py: f32 = y + h / 2.0 - 24.0
+    let pw: f32 = if o.wide { 78.0 } else { 48.0 }
+    let ph: f32 = if o.wide { 44.0 } else { 48.0 }
+    let py: f32 = y + top / 2.0 - ph / 2.0
     let pic: u64 = 0
     if !o.picture.is_empty() { let (r, _, _, _) = u.photo(d, o.picture); pic = r }
-    if pic != 0 { Canvas.image(pic, px, py, 48.0, 48.0, 14.0) } else {
-        Canvas.rect(px, py, 48.0, 48.0, 14.0, faint(tint, 0.2))
-        Canvas.icon(if o.gone { I_UNLINK } else { o.icon }, px + 13.0, py + 13.0, 22.0, tint)
+    if pic != 0 { Canvas.image(pic, px, py, pw, ph, if o.wide { 10.0 } else { 14.0 }) } else {
+        Canvas.rect(px, py, pw, ph, 14.0, faint(tint, 0.2))
+        Canvas.icon(if o.gone { I_UNLINK } else { o.icon }, px + pw / 2.0 - 11.0, py + ph / 2.0 - 11.0, 22.0, tint)
     }
-    let tx: f32 = px + 60.0
+    let tx: f32 = px + pw + 12.0
     let end: f32 = x + w - 14.0
-    let mid: f32 = y + h / 2.0
+    let mid: f32 = y + top / 2.0
     let _ = u.line(o.kind, tx, mid - 19.0 * k, end - tx - 20.0, 11.0, SEMI, l.dim)
-    if !o.gone { Canvas.icon(I_ARROW_UP_RIGHT, end - 14.0, mid - 19.0 * k - 7.0, 14.0, l.dim) }
+    if !o.gone { Canvas.icon(if log || spark { I_CHEVRON_RIGHT } else { I_ARROW_UP_RIGHT }, end - 14.0, mid - 19.0 * k - 7.0, 14.0, l.dim) }
     let _ = u.line(o.name, tx, mid - 1.0 * k, end - tx, 15.0, BOLD, if o.gone { l.dim } else { l.ink })
     let sy: f32 = mid + 18.0 * k
     let tight: bool = !o.more.is_empty() && tx + u.width(o.main, 12.5, SEMI) + 20.0 + u.width(o.more, 12.5, REG) > end
@@ -343,6 +514,19 @@ pub fn Ui.place_card(mut u: Ui, d: Data, p: str, n: i64, ours: bool, shift: f32)
         Canvas.rect(at, sy - 3.0, 6.0, 6.0, 3.0, if o.live { l.fore(GOOD) } else { faint(l.dim, 0.5) })
         let _ = u.line(o.more, at + 11.0, sy, end - at - 11.0, 12.5, REG, l.dim)
     }
+    if row == 0.0 { return }
+    // The newest video, with a tap of its own.
+    let ry: f32 = y + top
+    let it: u64 = key_s("latest", "$n $p")
+    if u.tap(it, x, ry, w, row) { u.acts.push(.Open("https://www.youtube.com/watch?v=${last.id}")) }
+    let rg: f32 = u.glow(it)
+    if rg > 0.01 { Canvas.corners(x + 4.0, ry, w - 4.0, row, 0.0, 0.0, 18.0, 15.0, faint(l.ink, 0.08 * rg)) }
+    Canvas.rect(px, ry, end - px, 1.0, 0.0, faint(l.dim, 0.25))
+    let rm: f32 = ry + row / 2.0
+    let (still, _, _, _) = u.photo(d, "https://i.ytimg.com/vi/${last.id}/mqdefault.jpg")
+    if still != 0 { Canvas.image(still, px, rm - 13.5, 48.0, 27.0, 6.0) } else { Canvas.rect(px, rm - 13.5, 48.0, 27.0, 6.0, faint(tint, 0.2)); Canvas.icon(I_PLAY, px + 17.0, rm - 7.0, 14.0, tint) }
+    let _ = u.line(last.title, tx, rm - 8.0 * k, end - tx, 12.5, SEMI, l.ink)
+    let _ = u.line(if last.about.is_empty() { "Latest video" } else { "Latest · ${last.about}" }, tx, rm + 9.0 * k, end - tx, 11.5, REG, l.dim)
 }
 priv fn number_starts(s: str) -> bool { !s.is_empty() && s.byte(0) >= 48 && s.byte(0) <= 57 }
 
@@ -354,10 +538,15 @@ test "links with a count" {
     assert t_lookups("https://www.twitch.tv/Some_One?x=1 m.twitch.tv/some_one") == "https://decapi.me/twitch/followcount/some_one "
     assert t_lookups("https://www.youtube.com/@Some-one.x/videos, m.youtube.com/channel/UCab_-1") == "https://api.piped.private.coffee/@/Some-one.x https://api.piped.private.coffee/channel/UCab_-1 "
     assert t_lookups("(https://modrinth.com/mod/sodium/versions) modrinth.com/plugin/a.b+c.") == "https://api.modrinth.com/v2/project/sodium https://api.modrinth.com/v2/project/a.b+c "
+    for s in ["https://youtu.be/dQw4w9WgXcQ?si=abc", "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "m.youtube.com/watch?list=PL1&v=dQw4w9WgXcQ&t=3s", "(youtube.com/shorts/dQw4w9WgXcQ)", "youtube.com/live/dQw4w9WgXcQ."] {
+        assert t_lookups(s) == "https://www.youtube.com/oembed?format=json&url=https://www.youtube.com/watch?v=dQw4w9WgXcQ "
+    }
+    assert t_lookups("(https://spark.lucko.me/AbCdEfGhIj)") == "https://spark-usercontent.lucko.me/AbCdEfGhIj "
+    assert t_lookups("log: https://mclo.gs/AbCd123.") == "https://api.mclo.gs/1/insights/AbCd123 "
     assert t_lookups("discord.gg/a twitch.tv/bbb modrinth.com/mod/c discord.gg/d").split(" ").len() == 4
 }
 test "links without a count" {
-    for s in ["", "notdiscord.gg/abc", "discord.gg/", "discord.gg.evil.com/x", "https://discord.com/channels/1/2", "clips.twitch.tv/Abc", "https://twitch.tv/videos/123", "twitch.tv/", "https://youtube.com/watch?v=abc", "youtube.com/@", "music.youtube.com/channel/UCab", "eviltwitch.tv/abc", "docs.modrinth.com/mod/x", "modrinth.com/user/someone", "modrinth.com/mod/", "evil.www.twitch.tv/abc"] {
+    for s in ["", "notdiscord.gg/abc", "discord.gg/", "discord.gg.evil.com/x", "https://discord.com/channels/1/2", "clips.twitch.tv/Abc", "https://twitch.tv/videos/123", "twitch.tv/", "https://youtube.com/watch?v=abc", "youtube.com/watch?", "mclo.gs", "https://mclo.gs/", "https://spark.lucko.me/", "spark.lucko.me/docs", "https://spark.lucko.me/download", "notspark.lucko.me/abcdefghij", "mclo.gs/privacy", "https://api.mclo.gs/1/raw/abcdefg", "notmclo.gs/abcdefg", "youtube.com/watch?x=1 v=dQw4w9WgXcQ", "youtu.be/", "youtu.be/dQw4w9WgXcQQ", "youtube.com/shorts/short", "youtube.com/@", "music.youtube.com/channel/UCab", "eviltwitch.tv/abc", "docs.modrinth.com/mod/x", "modrinth.com/user/someone", "modrinth.com/mod/", "evil.www.twitch.tv/abc"] {
         assert lookups_of(s).is_empty()
     }
 }
@@ -374,6 +563,14 @@ test "what isn't a server" {
     for s in ["", ".", "...", "a.", ".net", "1.21.4", "127.0.0.1:25565", "latest.log and options.txt", "sodium-0.6.jar", "net.minecraft.client.main.Main", "at net.minecraft.world", "com.example.net", "me@example.com", "https://example.com", "https://example.com/a.net", "example.com/logs", "C:\\mods\\a.net", "a.net(Unknown Source)", "a_b.net", "-a.net", "a..net", "plus.polyfrost.org", "Discord.gg/abc", "www.youtube.com", "ok.then"] {
         assert servers_of(s).is_empty()
     }
+}
+test "the dates of a feed" {
+    let v: J = feed_of("<feed><yt:channelId>x</yt:channelId><entry><yt:videoId>dQw4w9WgXcQ</yt:videoId><published>2026-12-26T17:00:02+00:00</published><media:statistics views=\"111615362\"/></entry><entry><yt:videoId>jNQXAC9IVRw</yt:videoId><media:statistics views=\"7\"/></entry></feed>")
+    assert v.sub("dQw4w9WgXcQ").n("views") == 111615362
+    assert iso(v.sub("dQw4w9WgXcQ").o("at")) > 0.0
+    assert v.sub("jNQXAC9IVRw").n("views") == 7
+    assert v.sub("jNQXAC9IVRw").o("at") == ""
+    for s in ["", "<html>Error 503</html>", "<feed><title>Empty</title></feed>", "<entry><yt:videoId>../../x</yt:videoId></entry>", "<entry><yt:videoId>dQw4w9WgXcQ"] { assert feed_of(s).kids.len() == 0 }
 }
 test "short numbers" {
     assert short(9999) == "9,999"

@@ -281,9 +281,12 @@ pub fn page_file(mut u: Ui, d: Data, p: Page) needs { Canvas } {
     let (id, fid) = halves(p.id)
     let t: view J = d.ticket(id)
     let f: view J = file_of(t, fid)
-    let name: str = f.o("file_name")
+    // A log on mclo.gs is read from there. The ticket needn't have it.
+    let there: bool = fid.starts_with(LOG_FILE)
+    let name: str = if there { "mclogs-${fid[LOG_FILE.len()..]}.log" } else { f.o("file_name") }
     let path: str = file_path(fid)
-    u.bar(if name.is_empty() { "File" } else { name.clone() }, "${size_text(f.n("size_bytes"))}${if f.b("redacted") { " · private parts removed" } else { "" }}", 92.0)
+    let about: str = if there { if d.has(path) { "On mclo.gs · ${size_text(d.doc(path).text.len().to_i64())}" } else { "On mclo.gs" } } else { "${size_text(f.n("size_bytes"))}${if f.b("redacted") { " · private parts removed" } else { "" }}" }
+    u.bar(if name.is_empty() { "File" } else { name.clone() }, about, 92.0)
     let ready: bool = d.has(path)
     if ready {
         if u.knob(key("rd.share"), I_SHARE_2, u.w - 76.0, u.top + 30.0, 20.0, 20.0, 0, l.ink) { u.sheet("share file", p.id) }
@@ -377,8 +380,11 @@ pub fn sheet_share_file(mut u: Ui, d: Data, at: str) needs { Canvas } {
     let s: view str = d.doc(file_path(fid)).text
     u.sheet_title("Share the text", "")
     let big: bool = s.len() > 300_000
-    if u.row(key("sf.copy"), Row { title: "Copy all of it", sub: if big { "Only the last part, it's a big file." } else { "" }, icon: .Some(I_COPY), arrow: false }, 0, 2) { u.acts.push(.Shut); u.acts.push(.Copy(s[s.floor_char_boundary(if big { s.len() - 300_000 } else { 0 })..].clone())) }
-    if u.row(key("sf.send"), Row { title: "Send it to another app", sub: if big { "Only the last part, it's a big file." } else { "" }, icon: .Some(I_SHARE_2), arrow: false }, 1, 2) { u.acts.push(.Shut); u.acts.push(.Share(s[s.floor_char_boundary(if big { s.len() - 100_000 } else { 0 })..].clone())) }
+    let there: bool = fid.starts_with(LOG_FILE)
+    let rows: u64 = if there { 3 } else { 2 }
+    if u.row(key("sf.copy"), Row { title: "Copy all of it", sub: if big { "Only the last part, it's a big file." } else { "" }, icon: .Some(I_COPY), arrow: false }, 0, rows) { u.acts.push(.Shut); u.acts.push(.Copy(s[s.floor_char_boundary(if big { s.len() - 300_000 } else { 0 })..].clone())) }
+    if u.row(key("sf.send"), Row { title: "Send it to another app", sub: if big { "Only the last part, it's a big file." } else { "" }, icon: .Some(I_SHARE_2), arrow: false }, 1, rows) { u.acts.push(.Shut); u.acts.push(.Share(s[s.floor_char_boundary(if big { s.len() - 100_000 } else { 0 })..].clone())) }
+    if there { if u.row(key("sf.open"), Row { title: "Open on mclo.gs", icon: .Some(I_EXTERNAL_LINK), arrow: false }, 2, rows) { u.acts.push(.Shut); u.acts.push(.Open("https://mclo.gs/${fid[LOG_FILE.len()..]}")) } }
 }
 
 // ── a picture up close ──────────────────────────────────────────────────────────────────────
