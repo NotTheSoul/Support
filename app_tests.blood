@@ -276,6 +276,83 @@ fn t_sign(mut a: App, status: i64, body: str) {
     a.answered(id, status, if status == 200 { "__Host-plus_session=mock; Path=/; Max-Age=43200" } else { "" }, "", "", body)
 }
 
+/// Other sites are asked without our session, and a refusal of theirs doesn't sign anyone out.
+fn t_outside(mut a: App, p: str, status: i64, body: str) -> Place {
+    a.d.spoil(p)
+    a.ui.need(p, 0.0)
+    a.supply()
+    let id: u64 = 0
+    for x in move std.mem.take(mut a.out) {
+        match move x {
+            .Http { id: n, wait_ms: _, parts } => { if parts[1] == p { id = n; for s in parts { assert !s.contains("mock") } } },
+            _ => {},
+        }
+    }
+    assert id != 0
+    a.answered(id, status, "", "", "", body)
+    assert a.state == IN
+    place_of(a.d, p)
+}
+test "asking other sites for a count" {
+    provide { std.sys.Host, Canvas.Blank } {
+        let a: App = t_start(411.0, true)
+        a.state = IN
+        assert a.token == "mock"
+        let all: Vec<str> = lookups_of("discord.gg/abc twitch.tv/someone modrinth.com/mod/thing")
+        assert all.len() == 3
+        for p in all { assert place_of(a.d, p).main == "Looking it up"; assert t_outside(mut a, p, 401, "{}").main == "No numbers right now" }
+        let server: Place = t_outside(mut a, all[0], 200, "{\"guild\":{\"id\":\"7\",\"name\":\"Polyfrost\",\"icon\":\"ab\"},\"approximate_member_count\":12345,\"approximate_presence_count\":1200}")
+        assert server.name == "Polyfrost"
+        assert server.main == "12,345 members"
+        assert server.more == "1,200 online"
+        assert server.picture == "https://cdn.discordapp.com/icons/7/ab.png?size=128"
+        assert t_outside(mut a, all[1], 200, "User not found: someone").main == "No numbers right now"
+        assert t_outside(mut a, all[1], 200, "2513153").main == "2,513,153 followers"
+        assert place_of(a.d, all[1]).picture == ""
+        let _ = t_outside(mut a, "https://decapi.me/twitch/avatar/someone", 200, "https://static-cdn.jtvnw.net/x.png")
+        assert place_of(a.d, all[1]).picture == "https://static-cdn.jtvnw.net/x.png"
+        let mod_: Place = t_outside(mut a, all[2], 200, "{\"title\":\"Thing\",\"downloads\":1000,\"followers\":1,\"icon_url\":\"https://elsewhere.example/x.png\"}")
+        assert mod_.name == "Thing"
+        assert mod_.main == "1,000 downloads"
+        assert mod_.more == "1 follower"
+        assert mod_.picture == ""
+        let tube: str = lookups_of("youtube.com/@jawed")[0].clone()
+        let channel: Place = t_outside(mut a, tube, 200, "{\"name\":\"jawed\",\"avatarUrl\":\"https://proxy.piped.private.coffee/x\",\"subscriberCount\":6780000}")
+        assert channel.main == "6.78M subscribers"
+        assert channel.open == "https://www.youtube.com/@jawed"
+        assert channel.picture == "https://proxy.piped.private.coffee/x"
+        assert t_outside(mut a, tube, 200, "{\"subscriberCount\":-1}").main == "Subscribers are hidden"
+        let lost: str = lookups_of("youtube.com/@nope")[0].clone()
+        assert t_outside(mut a, lost, 500, "{\"message\":\"Not found\"}").gone
+        let down: str = lookups_of("youtube.com/@down")[0].clone()
+        let off: Place = t_outside(mut a, down, 500, "{}")
+        assert !off.gone
+        assert off.main == "No numbers right now"
+        // It isn't asked again right away.
+        a.ui.need(down, 0.0)
+        a.supply()
+        assert t_asked(a) == 0
+        let mc: str = servers_of("join play.example.net")[0].clone()
+        assert t_outside(mut a, mc, 200, "{\"online\":false}").picture == ""
+        let full: Place = t_outside(mut a, mc, 200, "{\"online\":true,\"players\":{\"online\":31204,\"max\":200000}}")
+        assert full.name == "play.example.net"
+        assert full.main == "31,204 players online"
+        assert full.brief == "31K online"
+        assert full.more == "of 200K"
+        assert full.open == "https://namemc.com/server/play.example.net"
+        assert place_of(a.d, servers_of("mc.example.net:25570")[0]).open == "https://namemc.com/server/mc.example.net"
+        assert full.picture == "https://api.mcstatus.io/v2/icon/play.example.net"
+        assert t_outside(mut a, mc, 200, "{\"online\":true,\"players\":{\"online\":1,\"max\":0}}").main == "1 player online"
+        // One of the two finding it up is enough.
+        assert t_outside(mut a, mc, 200, "{\"online\":false}").main == "No numbers right now"
+        let _ = t_outside(mut a, "https://api.mcsrvstat.us/3/play.example.net", 200, "{\"online\":true,\"players\":{\"online\":7,\"max\":0}}")
+        assert place_of(a.d, mc).main == "7 players online"
+        assert t_outside(mut a, mc, 500, "").main == "7 players online"
+        let gone: str = lookups_of("discord.gg/nope")[0].clone()
+        assert t_outside(mut a, gone, 404, "").gone
+    }
+}
+
 /// Writes, sends, puts the keyboard away and writes again: nothing typed may get lost on the way.
 test "the message box" {
     provide { std.sys.Host, Canvas.Blank } {

@@ -1,0 +1,388 @@
+/// Links in messages that have a number worth knowing: the members of a Discord server, the followers of
+/// a Twitch channel, the subscribers of a YouTube channel, the downloads of a Modrinth project. Discord and
+/// Modrinth tell anyone who asks, without an account. Twitch and YouTube don't, so others are asked instead:
+/// decapi.me, and a Piped server that private.coffee runs. Addresses of Minecraft servers count too:
+/// mcstatus.io knocks on those and tells how many are playing, and mcsrvstat.us does when that fails.
+namespace support
+
+/// More than this in one message are left alone.
+const MOST_COUNTS: u64 = 3
+
+const DISCORD_AT: [str; 4] = ["discord.gg/invite/", "discord.gg/", "discord.com/invite/", "discordapp.com/invite/"]
+const MODRINTH_AT: [str; 8] = ["modrinth.com/mod/", "modrinth.com/plugin/", "modrinth.com/datapack/", "modrinth.com/shader/", "modrinth.com/resourcepack/", "modrinth.com/modpack/", "modrinth.com/server/", "modrinth.com/project/"]
+/// What stands in a link to a channel, and where Piped has the same.
+const YOUTUBE_AT: [str; 4] = ["youtube.com/@", "youtube.com/channel/", "youtube.com/c/", "youtube.com/user/"]
+const YOUTUBE_IN: [str; 4] = ["@/", "channel/", "c/", "user/"]
+/// What Twitch has at the place of a channel's name.
+const TWITCH_PAGES: [str; 18] = ["videos", "directory", "downloads", "settings", "subscriptions", "wallet", "turbo", "store", "jobs", "search", "popout", "moderator", "drops", "inventory", "friends", "prime", "products", "team"]
+
+const DISCORD_ASK: str = "https://discord.com/api/v10/invites/"
+const DISCORD_END: str = "?with_counts=true"
+/// Answers in plain words instead of JSON.
+pub const DECAPI: str = "https://decapi.me/"
+const TWITCH_ASK: str = "https://decapi.me/twitch/followcount/"
+const TWITCH_FACE: str = "https://decapi.me/twitch/avatar/"
+pub const PIPED: str = "https://api.piped.private.coffee/"
+const MODRINTH_ASK: str = "https://api.modrinth.com/v2/project/"
+const SERVER_ASK: str = "https://api.mcstatus.io/v2/status/java/"
+/// Either one now and then takes a server that's up for one that's down. Hypixel turns both away at times.
+const SERVER_ELSE: str = "https://api.mcsrvstat.us/3/"
+const SERVER_FACE: str = "https://api.mcstatus.io/v2/icon/"
+/// More addresses than this in one message are left alone.
+const MOST_SERVERS: u64 = 2
+/// What the address of a server ends in. Without this, files and code would look like addresses.
+const SERVER_ENDS: [str; 44] = ["net", "com", "org", "gg", "eu", "me", "xyz", "fun", "club", "pro", "online", "io", "co", "us", "uk", "de", "fr", "nl", "pl", "es", "it", "br", "ca", "au", "ru", "cz", "se", "dk", "no", "fi", "ro", "hu", "tr", "in", "lol", "live", "games", "host", "network", "cc", "tv", "gs", "su", "ch"]
+/// Code is named the other way around, like `net.minecraft.client`.
+const CODE_STARTS: [str; 6] = ["com", "net", "org", "io", "dev", "java"]
+/// Sites that come up a lot and aren't servers.
+const NOT_SERVERS: [str; 23] = ["polyfrost.org", "discord.gg", "discord.com", "discordapp.com", "modrinth.com", "curseforge.com", "github.com", "youtube.com", "twitch.tv", "tiktok.com", "x.com", "twitter.com", "instagram.com", "google.com", "gmail.com", "minecraft.net", "mojang.com", "microsoft.com", "mclo.gs", "fabricmc.net", "minecraftforge.net", "neoforged.net", "lunarclient.com"]
+
+priv fn plain_byte(c: u8) -> bool { c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 }
+
+/// Whether `want`, in small letters, stands at `i`, in letters of any size.
+priv fn stands(s: str, i: u64, want: str) -> bool {
+    if i + want.len() > s.len() { return false }
+    for k in 0..want.len() { if low(s.byte(i + k)) != want.byte(k) { return false } }
+    true
+}
+
+/// Whether a site's name can start at `i`: not in the middle of another one, and not below one that
+/// has other things on it, like `clips.twitch.tv`.
+priv fn site_starts(s: str, i: u64) -> bool {
+    if i == 0 { return true }
+    let c: u8 = s.byte(i - 1)
+    if plain_byte(c) || c == 45 || c == 95 { return false }
+    if c != 46 { return true }
+    for w in ["www.", "m.", "ptb.", "canary."] {
+        let n: u64 = w.len()
+        if i >= n && stands(s, i - n, w) && (i == n || !plain_byte(s.byte(i - n - 1)) && s.byte(i - n - 1) != 46 && s.byte(i - n - 1) != 45) { return true }
+    }
+    false
+}
+
+/// The name that starts at `from`: letters, digits and what else is in `more`.
+priv fn name_at(s: str, from: u64, more: str) -> str {
+    let end: u64 = from
+    while end < s.len() && (plain_byte(s.byte(end)) || s.byte(end) < 128 && more.contains(letter_text(s.byte(end).to_u32()))) { end += 1 }
+    // Punctuation after a link isn't part of it.
+    while end > from && (s.byte(end - 1) == 46 || s.byte(end - 1) == 33) { end -= 1 }
+    s[from..end].clone()
+}
+
+/// Where to ask about the link that starts at `i`. Empty when there's none, or nothing to ask.
+priv fn lookup_at(s: str, i: u64) -> str {
+    for w in DISCORD_AT {
+        if stands(s, i, w) {
+            let n: str = name_at(s, i + w.len(), "-")
+            return if n.is_empty() || n.len() > 64 { "" } else { "$DISCORD_ASK$n$DISCORD_END" }
+        }
+    }
+    for w in MODRINTH_AT {
+        if stands(s, i, w) {
+            let n: str = name_at(s, i + w.len(), "-_.+!")
+            return if n.is_empty() || n.len() > 64 { "" } else { "$MODRINTH_ASK$n" }
+        }
+    }
+    for k in 0..YOUTUBE_AT.len() {
+        if stands(s, i, YOUTUBE_AT[k]) {
+            let n: str = name_at(s, i + YOUTUBE_AT[k].len(), "-_.")
+            return if n.is_empty() || n.len() > 64 { "" } else { "$PIPED${YOUTUBE_IN[k]}$n" }
+        }
+    }
+    if stands(s, i, "twitch.tv/") {
+        let n: str = name_at(s, i + 10, "_").lower()
+        if n.len() < 3 || n.len() > 25 { return "" }
+        for p in TWITCH_PAGES { if n == p { return "" } }
+        return "$TWITCH_ASK$n"
+    }
+    ""
+}
+
+/// The addresses to ask about the links in a text, each once. With or without `https://`.
+pub fn lookups_of(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < s.len() && out.len() < MOST_COUNTS {
+        let c: u8 = low(s.byte(i))
+        if (c == 100 || c == 109 || c == 116 || c == 121) && site_starts(s, i) {
+            let p: str = lookup_at(s, i)
+            let known: bool = p.is_empty()
+            for x in out { if x == p { known = true } }
+            if !known { out.push(move p) }
+        }
+        i += 1
+    }
+    out
+}
+
+/// Whether `c` can be in an address.
+priv fn address_byte(c: u8) -> bool { plain_byte(c) || c == 45 || c == 46 || c == 95 }
+
+/// Whether `h`, in small letters, reads like the address of a server.
+priv fn server_like(h: str) -> bool {
+    if h.len() > 100 || h.contains("_") { return false }
+    let parts: Vec<str> = h.split(".")
+    if parts.len() < 2 { return false }
+    for x in parts { if x.is_empty() || x.len() > 63 || x.starts_with("-") || x.ends_with("-") { return false } }
+    for w in CODE_STARTS { if parts[0] == w { return false } }
+    for w in NOT_SERVERS { if h == w || h.ends_with(".$w") { return false } }
+    for w in SERVER_ENDS { if parts[parts.len() - 1] == w { return true } }
+    false
+}
+
+/// Where to ask about the addresses in a text that may be Minecraft servers, each once. Links, mail
+/// addresses and bare numbers aren't asked about. Only the answer tells whether one really is a server.
+pub fn servers_of(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < s.len() && out.len() < MOST_SERVERS {
+        if !address_byte(s.byte(i)) { i += 1; continue }
+        let from: u64 = i
+        while i < s.len() && address_byte(s.byte(i)) { i += 1 }
+        let end: u64 = i
+        while end > from && s.byte(end - 1) == 46 { end -= 1 }
+        // Part of a link, a path, a mail address or a call.
+        if from > 0 && (s.byte(from - 1) == 47 || s.byte(from - 1) == 64 || s.byte(from - 1) == 92) { continue }
+        if i < s.len() && (s.byte(i) == 47 || s.byte(i) == 64 || s.byte(i) == 92 || s.byte(i) == 40) { continue }
+        let h: str = s[from..end].lower()
+        if !server_like(h) { continue }
+        if end == i && i < s.len() && s.byte(i) == 58 {
+            let to: u64 = i + 1
+            while to < s.len() && s.byte(to) >= 48 && s.byte(to) <= 57 { to += 1 }
+            if to > i + 1 && to <= i + 6 { h.push(s[i..to]) }
+            i = to
+        }
+        let p: str = "$SERVER_ASK$h"
+        let known: bool = false
+        for x in out { if x == p { known = true } }
+        if !known { out.push(move p) }
+    }
+    out
+}
+
+/// Where the players of a server were counted: the first that found it up. Empty when nobody did.
+priv fn counted_at(d: Data, p: str) -> str {
+    let other: str = "$SERVER_ELSE${p[SERVER_ASK.len()..]}"
+    if d.doc(p).b("online") && d.doc(p).has("players.online") { p.clone() } else if d.doc(other).b("online") && d.doc(other).has("players.online") { other } else { "" }
+}
+/// Whether there was an answer, or a failure to get one.
+priv fn tried(d: Data, p: str) -> bool { if d.find(p) is .Some(i) { d.docs[i].at > 0.0 || d.docs[i].tries > 0 } else { false } }
+
+/// What a card says about the place a link goes to.
+pub struct Place {
+    /// The site, and what it is there.
+    kind: str
+    name: str
+    /// The number that counts, or why there's none.
+    main: str
+    /// The same in short, for when there's no room.
+    brief: str
+    more: str
+    /// Whether `more` is about people who are there right now.
+    live: bool
+    gone: bool
+    picture: str
+    open: str
+    icon: u32
+    tint: u32
+}
+
+pub fn place_of(d: Data, p: str) -> Place {
+    let o: Place = Place { kind: "", name: "", main: "", brief: "", more: "", live: false, gone: false, picture: "", open: "", icon: I_LINK, tint: 0x808080FF }
+    let status: i64 = 0
+    let waits: bool = true
+    if d.find(p) is .Some(i) { status = d.docs[i].status; waits = d.docs[i].at == 0.0 && d.docs[i].tries == 0 }
+    let v: view J = d.doc(p)
+    o.gone = status == 404
+    o.main = if waits { "Looking it up" } else { "No numbers right now" }
+    if p.starts_with(DISCORD_ASK) {
+        let code: str = p[DISCORD_ASK.len()..p.len() - DISCORD_END.len()].clone()
+        o.kind = "Discord server"
+        o.name = "discord.gg/$code"
+        o.open = "https://discord.gg/$code"
+        o.icon = I_DISCORD
+        o.tint = 0x5865F2FF
+        if o.gone { o.main = "Expired or invalid invite"; return move o }
+        if !v.has("approximate_member_count") { return move o }
+        if v.has("guild.name") { o.name = v.o("guild.name") }
+        o.main = many_of(v.o("approximate_member_count"), "member")
+        o.brief = "${short(v.n("approximate_member_count"))} members"
+        if v.has("approximate_presence_count") { o.more = "${short(v.n("approximate_presence_count"))} online"; o.live = true }
+        if v.has("guild.icon") { o.picture = "https://cdn.discordapp.com/icons/${v.s("guild.id")}/${v.s("guild.icon")}.png?size=128" }
+        return move o
+    }
+    if p.starts_with(SERVER_ASK) {
+        let host: str = p[SERVER_ASK.len()..].clone()
+        o.kind = "Minecraft server"
+        o.name = host.clone()
+        // NameMC lists servers by name, without the port.
+        o.open = "https://namemc.com/server/${host.split(":")[0]}"
+        o.icon = I_GAMEPAD_2
+        o.tint = 0x5BA33BFF
+        let from: str = counted_at(d, p)
+        if from.is_empty() { return move o }
+        let v: view J = d.doc(from)
+        let n: i64 = v.n("players.online")
+        o.main = if n == 1 { "1 player online" } else { "${grouped("$n")} players online" }
+        o.brief = "${short(n)} online"
+        // A server can claim any number here.
+        if v.n("players.max") > 0 { o.more = "of ${short(v.n("players.max"))}" }
+        o.picture = "$SERVER_FACE$host"
+        return move o
+    }
+    if p.starts_with(MODRINTH_ASK) {
+        let slug: str = p[MODRINTH_ASK.len()..].clone()
+        o.kind = "Modrinth project"
+        o.name = slug.clone()
+        o.open = "https://modrinth.com/project/$slug"
+        o.icon = I_PACKAGE
+        o.tint = 0x1BD96AFF
+        if o.gone { o.main = "Not on Modrinth"; return move o }
+        if !v.has("downloads") { return move o }
+        if v.has("title") { o.name = v.o("title") }
+        if v.has("project_type") { o.kind = "Modrinth ${plain(v.o("project_type"))}" }
+        o.main = many_of(v.o("downloads"), "download")
+        o.brief = "${short(v.n("downloads"))} downloads"
+        o.more = if v.n("followers") == 1 { "1 follower" } else { "${short(v.n("followers"))} followers" }
+        if v.s("icon_url").starts_with("https://cdn.modrinth.com/") { o.picture = v.o("icon_url") }
+        return move o
+    }
+    if p.starts_with(PIPED) {
+        let from: str = p[PIPED.len()..].clone()
+        let at: str = if from.starts_with("@/") { "@${from[2..]}" } else { from.clone() }
+        o.kind = "YouTube channel"
+        o.name = at.clone()
+        o.open = "https://www.youtube.com/$at"
+        o.icon = I_PLAY
+        o.tint = 0xFF0033FF
+        if o.gone { o.main = "No such channel"; return move o }
+        if v.has("name") { o.name = v.o("name") }
+        // Less than nothing when the channel hides it.
+        if v.has("subscriberCount") { let n: i64 = v.n("subscriberCount"); o.main = if n < 0 { "Subscribers are hidden" } else if n == 1 { "1 subscriber" } else { "${rounded(n)} subscribers" } }
+        if v.s("avatarUrl").starts_with("https://proxy.piped.private.coffee/") { o.picture = v.o("avatarUrl") }
+        return move o
+    }
+    if !p.starts_with(TWITCH_ASK) { return move o }
+    let who: str = p[TWITCH_ASK.len()..].clone()
+    o.kind = "Twitch channel"
+    o.name = who.clone()
+    o.open = "https://www.twitch.tv/$who"
+    o.icon = I_PLAY
+    o.tint = 0x9146FFFF
+    // Only a number. Anything else is an excuse.
+    if number_only(v.text) { o.main = many_of(v.text.clone(), "follower"); let face: view J = d.doc("$TWITCH_FACE$who"); if face.text.starts_with("https://static-cdn.jtvnw.net/") { o.picture = face.text.trim() } }
+    move o
+}
+
+priv fn number_only(s: str) -> bool { for i in 0..s.len() { if s.byte(i) < 48 || s.byte(i) > 57 { return false } }; !s.is_empty() }
+priv fn many_of(n: str, one: str) -> str { if n == "1" { "1 $one" } else { "${grouped(n)} ${one}s" } }
+/// 512277 as 512K and 4528321 as 4.5M.
+priv fn short(n: i64) -> str { if n >= 1000000 { "${n / 1000000}.${n / 100000 % 10}M" } else if n >= 10000 { "${n / 1000}K" } else { grouped("$n") } }
+
+/// 6780000 as 6.78M and 7360 as 7.36K: YouTube only tells the first three digits.
+priv fn rounded(n: i64) -> str {
+    if n < 1000 { return "$n" }
+    let unit: i64 = if n >= 1000000 { 1000000 } else { 1000 }
+    let rest: i64 = n % unit * 100 / unit
+    let s: str = "${n / unit}"
+    if rest > 0 { s.push("."); s.push(if rest % 10 == 0 { "${rest / 10}" } else { two(rest) }) }
+    s.push(if unit == 1000 { "K" } else { "M" })
+    s
+}
+
+/// A card about the place a link in message `n` goes to. It's as high while the answer is on its way.
+pub fn Ui.place_card(mut u: Ui, d: Data, p: str, n: i64, ours: bool, shift: f32) needs { Canvas } {
+    let l: Look = u.look
+    let k: f32 = l.font
+    let y: f32 = u.y
+    // Most sites aren't servers, so there's no card until one answers.
+    if p.starts_with(SERVER_ASK) {
+        if u.sees(y, 1.0) {
+            u.need(p, 600.0)
+            if tried(d, p) && !d.doc(p).b("online") { u.need("$SERVER_ELSE${p[SERVER_ASK.len()..]}", 600.0) }
+        }
+        if counted_at(d, p).is_empty() { return }
+    }
+    let w: f32 = std.num.min(u.wide - shift, 330.0)
+    let h: f32 = 22.0 + 54.0 * k
+    u.y += h + 9.0
+    if !u.sees(y, h) { return }
+    if !p.starts_with(SERVER_ASK) { u.need(p, 1800.0) }
+    let o: Place = place_of(d, p)
+    if p.starts_with(TWITCH_ASK) && d.has(p) && number_only(d.doc(p).text) { u.need("$TWITCH_FACE${o.name}", 86400.0) }
+    let x: f32 = if ours { u.x + u.wide - w } else { u.x + shift }
+    let me: u64 = key_s("place", "$n $p")
+    if u.tap(me, x, y, w, h) && !o.gone { u.acts.push(.Open(o.open.clone())) }
+    // The site's colour shows along the left edge.
+    let tint: u32 = if o.gone { l.dim } else { o.tint }
+    Canvas.clip(x, y, 18.0, h)
+    Canvas.rect(x, y, w, h, 18.0, tint)
+    Canvas.unclip()
+    Canvas.corners(x + 4.0, y, w - 4.0, h, 15.0, 18.0, 18.0, 15.0, l.card)
+    let g: f32 = u.glow(me)
+    if g > 0.01 { Canvas.corners(x + 4.0, y, w - 4.0, h, 15.0, 18.0, 18.0, 15.0, faint(l.ink, 0.08 * g)) }
+    let px: f32 = x + 16.0
+    let py: f32 = y + h / 2.0 - 24.0
+    let pic: u64 = 0
+    if !o.picture.is_empty() { let (r, _, _, _) = u.photo(d, o.picture); pic = r }
+    if pic != 0 { Canvas.image(pic, px, py, 48.0, 48.0, 14.0) } else {
+        Canvas.rect(px, py, 48.0, 48.0, 14.0, faint(tint, 0.2))
+        Canvas.icon(if o.gone { I_UNLINK } else { o.icon }, px + 13.0, py + 13.0, 22.0, tint)
+    }
+    let tx: f32 = px + 60.0
+    let end: f32 = x + w - 14.0
+    let mid: f32 = y + h / 2.0
+    let _ = u.line(o.kind, tx, mid - 19.0 * k, end - tx - 20.0, 11.0, SEMI, l.dim)
+    if !o.gone { Canvas.icon(I_ARROW_UP_RIGHT, end - 14.0, mid - 19.0 * k - 7.0, 14.0, l.dim) }
+    let _ = u.line(o.name, tx, mid - 1.0 * k, end - tx, 15.0, BOLD, if o.gone { l.dim } else { l.ink })
+    let sy: f32 = mid + 18.0 * k
+    let tight: bool = !o.more.is_empty() && tx + u.width(o.main, 12.5, SEMI) + 20.0 + u.width(o.more, 12.5, REG) > end
+    let at: f32 = tx + u.line(if tight { o.brief.clone() } else { o.main.clone() }, tx, sy, end - tx, 12.5, SEMI, if o.gone { l.fore(BAD) } else if o.more.is_empty() && !number_starts(o.main) { l.dim } else { l.main })
+    if !o.more.is_empty() && at + 40.0 < end {
+        at += 9.0
+        Canvas.rect(at, sy - 3.0, 6.0, 6.0, 3.0, if o.live { l.fore(GOOD) } else { faint(l.dim, 0.5) })
+        let _ = u.line(o.more, at + 11.0, sy, end - at - 11.0, 12.5, REG, l.dim)
+    }
+}
+priv fn number_starts(s: str) -> bool { !s.is_empty() && s.byte(0) >= 48 && s.byte(0) <= 57 }
+
+fn t_lookups(s: str) -> str { let out: str = ""; for p in lookups_of(s) { out.push(p); out.push(" ") }; out }
+
+test "links with a count" {
+    assert t_lookups("join https://discord.gg/abc-1, or Discord.com/invite/XyZ!") == "https://discord.com/api/v10/invites/abc-1?with_counts=true https://discord.com/api/v10/invites/XyZ?with_counts=true "
+    assert t_lookups("discord.gg/abc https://www.discordapp.com/invite/abc") == "https://discord.com/api/v10/invites/abc?with_counts=true "
+    assert t_lookups("https://www.twitch.tv/Some_One?x=1 m.twitch.tv/some_one") == "https://decapi.me/twitch/followcount/some_one "
+    assert t_lookups("https://www.youtube.com/@Some-one.x/videos, m.youtube.com/channel/UCab_-1") == "https://api.piped.private.coffee/@/Some-one.x https://api.piped.private.coffee/channel/UCab_-1 "
+    assert t_lookups("(https://modrinth.com/mod/sodium/versions) modrinth.com/plugin/a.b+c.") == "https://api.modrinth.com/v2/project/sodium https://api.modrinth.com/v2/project/a.b+c "
+    assert t_lookups("discord.gg/a twitch.tv/bbb modrinth.com/mod/c discord.gg/d").split(" ").len() == 4
+}
+test "links without a count" {
+    for s in ["", "notdiscord.gg/abc", "discord.gg/", "discord.gg.evil.com/x", "https://discord.com/channels/1/2", "clips.twitch.tv/Abc", "https://twitch.tv/videos/123", "twitch.tv/", "https://youtube.com/watch?v=abc", "youtube.com/@", "music.youtube.com/channel/UCab", "eviltwitch.tv/abc", "docs.modrinth.com/mod/x", "modrinth.com/user/someone", "modrinth.com/mod/", "evil.www.twitch.tv/abc"] {
+        assert lookups_of(s).is_empty()
+    }
+}
+fn t_servers(s: str) -> str { let out: str = ""; for p in servers_of(s) { out.push(p[SERVER_ASK.len()..]); out.push(" ") }; out }
+test "addresses of servers" {
+    assert t_servers("Owner @ NobleMC\nplay.noblemc.net") == "play.noblemc.net "
+    assert t_servers("Owner, No, ffaclub.net, https://discord.gg/XhaDCRRRD, soon") == "ffaclub.net "
+    assert t_servers("Server: Zerovanilla.net\nDiscord: discord.gg/zerovanilla") == "zerovanilla.net "
+    assert t_servers("**mc.a-b.gg:25566** or MC.a-b.gg:25566. IP:hub.c.eu.") == "mc.a-b.gg:25566 hub.c.eu "
+    assert t_servers("a.net b.net c.net") == "a.net b.net "
+    assert t_servers("it is on a.net: join") == "a.net "
+}
+test "what isn't a server" {
+    for s in ["", ".", "...", "a.", ".net", "1.21.4", "127.0.0.1:25565", "latest.log and options.txt", "sodium-0.6.jar", "net.minecraft.client.main.Main", "at net.minecraft.world", "com.example.net", "me@example.com", "https://example.com", "https://example.com/a.net", "example.com/logs", "C:\\mods\\a.net", "a.net(Unknown Source)", "a_b.net", "-a.net", "a..net", "plus.polyfrost.org", "Discord.gg/abc", "www.youtube.com", "ok.then"] {
+        assert servers_of(s).is_empty()
+    }
+}
+test "short numbers" {
+    assert short(9999) == "9,999"
+    assert short(44240) == "44K"
+    assert short(4528321) == "4.5M"
+    assert rounded(999) == "999"
+    assert rounded(7360) == "7.36K"
+    assert rounded(6780000) == "6.78M"
+    assert rounded(1050000) == "1.05M"
+    assert rounded(46900000) == "46.9M"
+    assert rounded(2000) == "2K"
+}

@@ -5,10 +5,10 @@ pub const SAID: u8 = 0
 pub const DID: u8 = 1
 
 /// A line of a conversation: message or event `i` of the ticket, and what was worked out about it.
-pub struct Line { kind: u8, at: f64, order: i64, i: u64, k: u64, icon: u32, tone: u8, text: str, was: str, screened: bool, held: str, failed: bool, solved: str, welcome: bool }
+pub struct Line { kind: u8, at: f64, order: i64, i: u64, k: u64, icon: u32, tone: u8, text: str, was: str, screened: bool, held: str, failed: bool, solved: str, welcome: bool, counts: Vec<str> }
 pub struct Talk { ticket: str, rev: u64, lines: Vec<Line> }
 
-priv fn line_of(kind: u8, at: f64, order: i64, i: u64) -> Line { Line { kind, at, order, i, k: 0, icon: I_INFO, tone: PLAIN, text: "", was: "", screened: false, held: "", failed: false, solved: "", welcome: false } }
+priv fn line_of(kind: u8, at: f64, order: i64, i: u64) -> Line { Line { kind, at, order, i, k: 0, icon: I_INFO, tone: PLAIN, text: "", was: "", screened: false, held: "", failed: false, solved: "", welcome: false, counts: [] } }
 
 /// What a ticket says in the lists, for as long as the ticket itself is on its way.
 pub fn Data.summary(d: Data, id: str) -> view J {
@@ -68,6 +68,9 @@ pub fn talk_of(d: Data, t: J, now: f64) -> Vec<Line> needs { Canvas } {
         let l: Line = line_of(SAID, if n == welcome { start } else { at }, if n == welcome { -3 } else { 0 }, i)
         l.welcome = n == welcome
         l.k = key(c)
+        l.counts = lookups_of(c)
+        // Only what players write gets their servers asked about.
+        if m.s("author_kind") == "contact" { for p in servers_of(c) { l.counts.push(p.clone()) } }
         at_of.insert(n, out.len())
         out.push(move l)
     }
@@ -339,6 +342,7 @@ priv fn Ui.message(mut u: Ui, d: Data, t: J, e: Line, picking: bool, id: str) ne
             }
         }
     }
+    for c in e.counts { u.place_card(d, c, n, ours && !note, shift) }
     for f in files { u.file_card(d, t, f.text, ours && !note, shift) }
     if picking && !note && !draft {
         let on: bool = u.on("pick:$id:$n")
