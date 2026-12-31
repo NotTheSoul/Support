@@ -172,9 +172,17 @@ jobs:
           fi
           ls -la dist
           tag="apk-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          prev_tag=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName // ""')
+          notes_args=(-f "tag_name=$tag" -f "target_commitish=$GITHUB_SHA")
+          if [[ -n "$prev_tag" ]]; then
+            notes_args+=(-f "previous_tag_name=$prev_tag")
+          fi
+          changes=$(gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+            --method POST "${notes_args[@]}" --jq .body)
+          notes=$(printf '%s\n\n---\n\nBuilt from `%s` at `%s`. %s' "$changes" "$GITHUB_REF_NAME" "$GITHUB_SHA" "$SIGNING_NOTE")
           gh release create "$tag" dist/support.apk dist/mock.apk \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
             --title "Support • Build #$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" \
-            --notes "Built from $GITHUB_REF_NAME at $GITHUB_SHA. $SIGNING_NOTE"
+            --notes "$notes"
           echo "[Download latest support APK]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest/download/support.apk)" >> "$GITHUB_STEP_SUMMARY"
           echo "[Download latest mock APK]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest/download/mock.apk)" >> "$GITHUB_STEP_SUMMARY"
