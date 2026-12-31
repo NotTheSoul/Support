@@ -276,6 +276,32 @@ fn t_sign(mut a: App, status: i64, body: str) {
     a.answered(id, status, if status == 200 { "__Host-plus_session=mock; Path=/; Max-Age=43200" } else { "" }, "", "", body)
 }
 
+/// Discord is asked about an invite without our session, and its refusal doesn't sign anyone out.
+test "asking Discord about an invite" {
+    provide { std.sys.Host, Canvas.Blank } {
+        let a: App = t_start(411.0, true)
+        a.state = IN
+        assert a.token == "mock"
+        let p: str = invite_path("abc")
+        for status in [401i64, 200] {
+            a.d.spoil(p)
+            a.ui.need(p, 0.0)
+            a.supply()
+            let id: u64 = 0
+            for x in move std.mem.take(mut a.out) {
+                match move x {
+                    .Http { id: n, wait_ms: _, parts } => { if parts[1] == p { id = n; for s in parts { assert !s.contains("mock") } } },
+                    _ => {},
+                }
+            }
+            assert id != 0
+            a.answered(id, status, "", "", "", if status == 200 { "{\"guild\":{\"name\":\"Polyfrost\"},\"approximate_member_count\":12345}" } else { "{}" })
+            assert a.state == IN
+        }
+        assert invite_words(a.d, "abc") == "Polyfrost: 12,345 members"
+    }
+}
+
 /// Writes, sends, puts the keyboard away and writes again: nothing typed may get lost on the way.
 test "the message box" {
     provide { std.sys.Host, Canvas.Blank } {

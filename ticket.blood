@@ -5,10 +5,10 @@ pub const SAID: u8 = 0
 pub const DID: u8 = 1
 
 /// A line of a conversation: message or event `i` of the ticket, and what was worked out about it.
-pub struct Line { kind: u8, at: f64, order: i64, i: u64, k: u64, icon: u32, tone: u8, text: str, was: str, screened: bool, held: str, failed: bool, solved: str, welcome: bool }
+pub struct Line { kind: u8, at: f64, order: i64, i: u64, k: u64, icon: u32, tone: u8, text: str, was: str, screened: bool, held: str, failed: bool, solved: str, welcome: bool, invites: Vec<str> }
 pub struct Talk { ticket: str, rev: u64, lines: Vec<Line> }
 
-priv fn line_of(kind: u8, at: f64, order: i64, i: u64) -> Line { Line { kind, at, order, i, k: 0, icon: I_INFO, tone: PLAIN, text: "", was: "", screened: false, held: "", failed: false, solved: "", welcome: false } }
+priv fn line_of(kind: u8, at: f64, order: i64, i: u64) -> Line { Line { kind, at, order, i, k: 0, icon: I_INFO, tone: PLAIN, text: "", was: "", screened: false, held: "", failed: false, solved: "", welcome: false, invites: [] } }
 
 /// What a ticket says in the lists, for as long as the ticket itself is on its way.
 pub fn Data.summary(d: Data, id: str) -> view J {
@@ -68,6 +68,7 @@ pub fn talk_of(d: Data, t: J, now: f64) -> Vec<Line> needs { Canvas } {
         let l: Line = line_of(SAID, if n == welcome { start } else { at }, if n == welcome { -3 } else { 0 }, i)
         l.welcome = n == welcome
         l.k = key(c)
+        l.invites = invites_of(c)
         at_of.insert(n, out.len())
         out.push(move l)
     }
@@ -284,6 +285,7 @@ priv fn Ui.message(mut u: Ui, d: Data, t: J, e: Line, picking: bool, id: str) ne
     if m.has("queued_at") { foot.push("Queued ${std.num.max(1, ((iso(m.o("created_at")) - iso(m.o("queued_at"))) / 60.0).to_i64())} m by the rate limit") }
     if !e.solved.is_empty() { foot.push("Resolved the ticket as ${resolution_label(e.solved)}") }
     if m.b("awaiting_choice") { foot.push("Waiting for the player to pick Same problem or Something new") }
+    for c in e.invites { let s: str = invite_words(d, c); if !s.is_empty() { foot.push(s) } }
     let files: view Vec<J> = m.l("attachment_ids")
     let text: str = m.o("content")
     if text.trim().is_empty() && files.is_empty() { text = "Empty message, no file on the ticket" }
@@ -309,6 +311,7 @@ priv fn Ui.message(mut u: Ui, d: Data, t: J, e: Line, picking: bool, id: str) ne
         let h: f32 = 12.0 + 21.0 * k + u.blocks[b].h + gh + fh + 11.0 + (if act { 50.0 } else { 0.0 })
         u.y += h + 9.0
         if u.sees(y, h) {
+            for c in e.invites { u.need(invite_path(c), 1800.0) }
             let x: f32 = if note { u.x + shift } else if ours { u.x + u.wide - w } else { u.x + shift }
             let me: u64 = key_n("msg:$id", n.to_u64())
             if !picking { if u.tap_hold(me, x, y, w, h) == 2 { u.sheet("message", "$id/$n") } }

@@ -172,7 +172,8 @@ fn App.fetch(mut a: App, i: u64) {
         return
     }
     let url: str = if path.starts_with("http") { path.clone() } else { "${a.server}${full(path)}" }
-    let h: Vec<str> = a.heads(false)
+    // Another site gets no session.
+    let h: Vec<str> = if path.starts_with("http") { ["Accept", "application/json"] } else { a.heads(false) }
     let id: u64 = a.http(Q_DOC, "GET", url, "", move h, 0, path, no_ask())
     a.d.docs[i].busy = id
     a.d.docs[i].stale = false
@@ -249,7 +250,8 @@ pub fn App.answered(mut a: App, id: u64, status: i64, cookie: str, after: str, b
         Q_BYE => return,
         _ => {},
     }
-    if status == 401 && a.token.len() > 0 && a.state != OUT { a.leave("Your session ended. Sign in again."); return }
+    // Only our own backend can end the session.
+    if status == 401 && !q.path.starts_with("http") && a.token.len() > 0 && a.state != OUT { a.leave("Your session ended. Sign in again."); return }
     let ok: bool = status >= 200 && status < 300
     let v: J = if body.is_empty() { json_nil() } else if ok && q.kind == Q_DOC && q.path.ends_with("/content") { json_say(body) } else { parsed(body) }
     match q.kind {
