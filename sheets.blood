@@ -57,7 +57,7 @@ pub fn sheet_quick(mut u: Ui, d: Data, id: str) needs { Canvas } {
         if !u.row(key_s("q", what), rows[i].1.clone(), i, n) { continue }
         match what {
             "resolve" | "snooze" | "fields" => { u.acts.push(.Shut); u.sheet(what, id) },
-            "copy" => { u.acts.push(.Copy("https://plus.polyfrost.org/support/tickets/$id")); u.acts.push(.Shut) },
+            "copy" => { u.acts.push(.Copy("https://plus-admin.polyfrost.org/#/support/tickets/$id")); u.acts.push(.Shut) },
             "release" => { u.change(id, "release", "DELETE", "/claim", "", "Released. It's up for grabs again.", ""); u.acts.push(.Shut) },
             _ => { u.handle(t, id, what); u.acts.push(.Shut) },
         }
@@ -98,7 +98,7 @@ pub fn sheet_actions(mut u: Ui, d: Data, id: str) needs { Canvas } {
             "reopen" => u.change(id, "reopen", "PUT", "", obj(["status", quote("open")]), "Reopened", ""),
             "split" => u.set("split:$id", "1"),
             "details" => u.go("details", id),
-            "copy" => u.acts.push(.Copy("https://plus.polyfrost.org/support/tickets/$id")),
+            "copy" => u.acts.push(.Copy("https://plus-admin.polyfrost.org/#/support/tickets/$id")),
             _ => { if what == "owner" { u.set("then:$id", "") }; u.sheet(what, id) },
         }
     }
